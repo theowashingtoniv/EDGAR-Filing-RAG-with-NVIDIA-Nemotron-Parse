@@ -1,2 +1,97 @@
-# EDGAR-Filing-RAG-with-NVIDIA-Nemotron-Parse
-A lightweight prototype that pulls a small batch of SEC EDGAR filings, renders high-value pages into images, extracts structured text and tables using **NVIDIA Nemotron Parse**, indexes chunks into a local vector store, and supports grounded Q&amp;A with source citations.
+# EDGAR Filing RAG with NVIDIA Nemotron Parse
+
+A small, page-oriented prototype for fetching SEC 10-K/10-Q filings, parsing
+page images with NVIDIA Nemotron Parse, and asking questions against a local
+vector index. This is not financial advice or a substitute for checking the
+original filings.
+
+## Setup
+
+Requires Python 3.10+, network access to SEC EDGAR, a Nemotron Parse endpoint,
+and an OpenAI-compatible embedding and chat endpoint. Install Chromium's OS
+dependencies as described by [Playwright](https://playwright.dev/python/docs/browsers)
+if necessary.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+Set a descriptive SEC user agent with your real name/organization and contact
+email, per the [SEC fair access policy](https://www.sec.gov/about/developer-resources).
+The following are examples; replace the values with your own configuration:
+
+```bash
+export SEC_USER_AGENT="Example Research contact@example.com"
+# Full endpoint, not just its base URL:
+export NEMOTRON_PARSE_URL="http://localhost:8000/v1/parse"
+# Optional for a hosted Parse endpoint:
+export NVIDIA_API_KEY="your-key"
+export MODEL_BASE_URL="http://localhost:8001/v1"
+export MODEL_API_KEY="your-key" # omit for an unauthenticated local server
+export EMBEDDING_MODEL="your-embedding-model"
+export CHAT_MODEL="your-chat-model"
+```
+
+For NVIDIA embedding models that require `input_type`, also set
+`EMBEDDING_INPUT_TYPE=1`; the index uses `passage` and queries use `query`.
+The embedding service must return float vectors. Parse uses the
+[Nemotron Parse multipart API](https://docs.nvidia.com/nim/ingestion/parse/latest/use-the-api.html),
+not the older chat-completions API. For NVIDIA's hosted 3.5 Parse API, use
+`https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse`
+as `NEMOTRON_PARSE_URL` and set `NVIDIA_API_KEY`.
+
+## Usage
+
+Run commands from the same working directory; the local cache and SQLite index
+live under `data/`. Select high-value pages yourself after inspecting the filing,
+for example financial statements, notes, or management discussion:
+
+```bash
+python edgar_rag.py ingest --cik 320193 --form 10-K --limit 1 --pages 1,5-7
+python edgar_rag.py ask "What does the filing say about revenue?"
+```
+
+`--limit` is capped at five filings and searches only the SEC's recent
+submissions. `--pages` is a comma-separated list of **one-based rendered PDF
+page numbers**, applied to each filing, not the page numbers printed in the
+document. The downloaded filing PDF is cached at
+`data/<cik>/<accession>/filing.pdf`; inspect it to choose pages. HTML is printed
+to letter-sized PDF by Chromium with scripts and external resources disabled.
+Pages are rendered at 300 DPI by default (`--dpi` changes this). Requests to
+the SEC are sequential and spaced at least 0.2 seconds apart; run only one
+ingestion process at a time and account for other applications sharing your
+SEC request budget.
+
+PNG images and raw Parse JSON (including layout tokens and table markup) are
+cached alongside the PDF. Re-ingestion reuses the cached parse and replaces the
+corresponding page's chunks in SQLite. To re-render or re-parse a page, remove
+its `page-N.json` first; to refresh the PDF, remove it too. Existing indexed
+pages remain until re-ingested or the index is removed. If you change the
+embedding model or endpoint, delete `data/index.sqlite3` and re-ingest all
+desired pages; do the same if changing the model's embedding configuration.
+Keep the cache and index private if the model endpoints or questions are
+sensitive.
+
+Retrieval uses cosine similarity over locally stored embedding vectors. The chat
+model is instructed to answer only from retrieved chunks and cite them; the CLI
+rejects missing or invalid citation labels and prints source filing URLs and
+rendered page numbers. No retrieved context yields an explicit "I don't know".
+Citation labels and model instructions do **not** prove that an answer is
+supported: verify each claim against the source. Extraction, rendering, and
+retrieval can miss context, split large tables, or misread figures and footnotes.
+External images/styles are not loaded, which can affect page layout; embeddings,
+parse requests, and questions are sent to the configured services. This prototype
+has no automatic section detection, historical submission pagination, retries,
+or production-scale indexing.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Tests use local fixtures and mocked services; a live SEC/NVIDIA run requires
+the configuration and credentials above.

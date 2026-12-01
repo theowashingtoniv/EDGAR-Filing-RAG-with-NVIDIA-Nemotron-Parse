@@ -83,6 +83,27 @@ class PrototypeTests(unittest.TestCase):
             rag.cosine([1], [1, 2])
         self.assertEqual(rag.cosine([0], [1]), 0)
 
+    def test_ingest_caches_render_and_parse(self):
+        import pymupdf
+
+        document = pymupdf.open()
+        document.new_page().insert_text((72, 72), "Fixture filing")
+        pdf = document.tobytes()
+        document.close()
+        args = SimpleNamespace(cik="320193", form="10-K", limit=1, pages="1", dpi=72)
+        with patch.object(rag, "filings", return_value=[self.metadata]), \
+             patch.object(rag, "sec_get", return_value=SimpleNamespace(content=pdf)) as download, \
+             patch.object(rag, "parse_image", return_value={"content": "Revenue was 42."}) as parse, \
+             patch.object(rag, "embed", return_value=[1.0, 0.0]):
+            rag.ingest(args)
+            rag.ingest(args)
+        self.assertEqual(download.call_count, 1)
+        self.assertEqual(parse.call_count, 1)
+        directory = Path(self.tmp.name) / self.metadata["cik"] / self.metadata["accession"]
+        self.assertTrue((directory / "page-1.png").exists())
+        self.assertTrue((directory / "page-1.json").exists())
+        self.assertEqual(self.db.execute("SELECT text FROM chunks").fetchone()[0], "Revenue was 42.")
+
 
 if __name__ == "__main__":
     unittest.main()
