@@ -87,6 +87,30 @@ parse requests, and questions are sent to the configured services. This prototyp
 has no automatic section detection, historical submission pagination, retries,
 or production-scale indexing.
 
+## Feedback ledger
+
+Every `ask` is logged to `data/ledger.sqlite3` (question, retrieved chunks,
+model answer, citations, and the models used) and prints an interaction number.
+Review an answer with one of:
+
+```bash
+python edgar_rag.py feedback 12 --approve
+python edgar_rag.py feedback 12 --reject --note "wrong fiscal year"
+python edgar_rag.py feedback 12 --correct 'Revenue was $9.1 billion in fiscal 2026. [1]'
+```
+
+The latest feedback on an interaction wins. On later questions, up to three
+approved or corrected answers to *similar* past questions (question-embedding
+similarity of at least 0.5, same embedding model and endpoint) are added to the
+prompt as reviewed examples; their old `[n]` labels are stripped, and the model
+is told they are guidance only, not evidence, so citations must still come from
+the current excerpts. Use `ask --examples 0` to turn this off, or `--examples N`
+to change the limit. Approvals of "I don't know" answers are not reused.
+
+The ledger is separate from `data/index.sqlite3`, so rebuilding the index keeps
+your feedback. Like the rest of `data/`, it stays local and git-ignored; keep it
+private if your questions are sensitive.
+
 ## Tests
 
 ```bash

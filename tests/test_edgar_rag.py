@@ -1,3 +1,5 @@
+from contextlib import closing, redirect_stderr, redirect_stdout
+import io
 import os
 import tempfile
 import unittest
@@ -78,6 +80,46 @@ class PrototypeTests(unittest.TestCase):
         with patch.dict(os.environ, {"EMBEDDING_MODEL": "other"}):
             with self.assertRaisesRegex(ValueError, "different embedding model"):
                 rag.retrieve(self.db, "Revenue?", 5)
+
+    def test_ask_logs_and_feedback_becomes_example(self):
+        prompts = []
+
+        def chat(path, payload):
+            prompts.append(payload["messages"])
+            return {"choices": [{"message": {"content": "Revenue was 42. [1]"}}]}
+
+        def run(*argv):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = rag.main(list(argv))
+            return code, out.getvalue(), err.getvalue()
+
+        with patch.object(rag, "embed", return_value=[1.0, 0.0]):
+            rag.index_page(self.db, self.metadata, 3, "Revenue was 42.")
+            with patch.object(rag, "api_post", side_effect=chat):
+                code, out, _ = run("ask", "Revenue?")
+                self.assertEqual(code, 0)
+                self.assertIn("rendered page 3", out)
+                self.assertIn("Interaction #1 logged", out)
+                self.assertNotIn("Reviewed", prompts[-1][1]["content"])
+
+                self.assertEqual(run("feedback", "1", "--correct", "Revenue was 42 million. [1]")[0], 0)
+                code, out, _ = run("ask", "What was revenue?")
+                self.assertEqual(code, 0)
+                self.assertIn("Reviewed examples used: #1 (corrected, similarity 1.00)", out)
+                self.assertIn("A: Revenue was 42 million.\n", prompts[-1][1]["content"])
+                self.assertIn("never cite them", prompts[-1][0]["content"])
+
+                run("ask", "Revenue, no examples?", "--examples", "0")
+                self.assertNotIn("Reviewed", prompts[-1][1]["content"])
+
+        code, _, err = run("feedback", "99", "--approve")
+        self.assertEqual(code, 1)
+        self.assertIn("No interaction with id 99", err)
+        with closing(rag.connect_ledger()) as ledger_db:
+            rows = ledger_db.execute("SELECT id, example_ids FROM interactions ORDER BY id").fetchall()
+        self.assertEqual(rows, [(1, "[]"), (2, "[1]"), (3, "[]")])
+        self.assertTrue((Path(self.tmp.name) / "ledger.sqlite3").exists())
 
     def test_parse_request_and_cache(self):
         image = Path(self.tmp.name) / "page.png"
