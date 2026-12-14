@@ -352,43 +352,66 @@ def parse_json_object(text):
     return None
 
 
-def calculate_structured(db, question, top_k):
+# Questions that usually need arithmetic. Only these get the second model call that picks inputs for a
+# calculation check; a plain lookup ("What was revenue?") skips it. --calculate forces the check.
+CALC_INTENT = re.compile(
+    r"\b(?:margins?|ratios?|percent(?:age)?s?|growth|grew|grow|increased?|decreased?|declined?|changed?|"
+    r"differences?|differ|totals?|sum|combined|altogether|proportion|share of|portion|fraction|"
+    r"compared?|comparison|versus|vs|times|multiple|return(?:ed)? to (?:share|stock)holders|"
+    r"how much (?:more|less|higher|lower|larger|smaller|bigger)|yoy|year[- ]over[- ]year)\b|%",
+    re.IGNORECASE)
+
+
+def wants_calculation(question):
+    return bool(CALC_INTENT.search(question or ""))
+
+
+def calculation_receipt(question, matches, model, answer=None):
     """Have the model pick cited inputs for one calculation, then verify and compute it in Python (src/calc.py).
 
-    Returns the same keys as answer_structured(), plus "calculation" (the receipt). status is "answered" when
-    every check passed, "unverified" when a check failed, "not_calculable" when no supported calculation fits,
-    or "no_context". answer is a one-line summary, e.g. "Net margin = 26.23% [1]".
+    The written answer, when given, is shown to the model so it picks the figures that answer relies on, and is
+    compared with Python's result afterwards. Returns a receipt; receipt["operation"] is None when no supported
+    calculation fits (receipt["reason"] says why). Never raises for model or network problems: those come back
+    as a receipt with no operation, so a good written answer is never lost to a failed check.
     """
-    question_vector, matches = search(db, question, top_k)
-    result = _base_result(question, question_vector, matches)
-    if not matches:
-        return result
-    result["model"] = required_env("CHAT_MODEL")
     context = "\n\n".join(f"[{i}] {excerpt_text(match)}" for i, match in enumerate(matches, 1))
     operations = "\n".join(f'- "{name}": {spec["description"]}' + (f'; roles: {", ".join(spec["roles"])}' if spec["roles"] else "")
                            for name, spec in calc.OPERATIONS.items())
-    response = api_post("/chat/completions", {
-        "model": result["model"],
-        "messages": [
-            {"role": "system", "content": CALC_SYSTEM_PROMPT},
-            {"role": "user", "content": f"Question: {question}\n\nFiling excerpts:\n{context}\n\n"
-                                        + CALC_SCHEMA_PROMPT.format(operations=operations)},
-        ],
-        "temperature": 0,
-    })
-    text = response["choices"][0]["message"]["content"]
-    receipt = calc.build_receipt(parse_json_object(text), matches)
-    refs = sorted({entry["ref"] for entry in receipt["inputs"]
-                   if isinstance(entry["ref"], int) and 1 <= entry["ref"] <= len(matches)})
-    result.update(raw_answer=text, calculation=receipt, refs=refs,
-                  sources=[format_source(i, matches[i - 1]) for i in refs])
-    if receipt["verified"]:
-        result.update(status="answered",
-                      answer=f"{receipt['label']} = {receipt['display']} " + "".join(f"[{i}]" for i in refs))
-    elif receipt["operation"] is None and not any(item["status"] == "fail" for item in receipt["checks"]):
-        result.update(status="not_calculable", answer=f"No calculation: {receipt['reason']}")
-    else:
-        result.update(status="unverified", answer=f"Calculation not verified: {receipt['reason']}")
+    written = (f"Answer already written from these excerpts (pick the figures it relies on, or the ones the question "
+               f"needs; it is not evidence):\n{answer}\n\n") if answer else ""
+    try:
+        response = api_post("/chat/completions", {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": CALC_SYSTEM_PROMPT},
+                {"role": "user", "content": f"Question: {question}\n\n{written}Filing excerpts:\n{context}\n\n"
+                                            + CALC_SCHEMA_PROMPT.format(operations=operations)},
+            ],
+            "temperature": 0,
+        })
+        text = response["choices"][0]["message"]["content"]
+    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
+        return calc.build_receipt({"operation": None, "reason": f"the calculation check could not run ({exc})"}, matches)
+    spec = parse_json_object(text)
+    if spec is None:
+        spec = {"operation": None, "reason": "the model's reply was not a usable calculation plan"}
+    receipt = calc.build_receipt(spec, matches)
+    receipt["raw"] = text
+    return calc.check_against_answer(receipt, answer)
+
+
+def ask_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_EXAMPLES, calculate=None):
+    """One question, one flow: the cited written answer, plus a calculation receipt that validates it.
+
+    Returns answer_structured()'s result. When the answer passed the citation check and the question looks
+    numeric (or calculate=True), "calculation" holds a receipt from calculation_receipt(), built from the same
+    retrieved excerpts with the same [n] numbering. calculate=False skips the check. The answer's status is
+    unchanged by the check: whether the arithmetic verified is receipt["verified"].
+    """
+    result = answer_structured(db, question, top_k, ledger_db=ledger_db, max_examples=max_examples)
+    run = wants_calculation(question) if calculate is None else calculate
+    if run and result["status"] == "answered":
+        result["calculation"] = calculation_receipt(question, result["matches"], result["model"], result["answer"])
     return result
 
 
@@ -427,19 +450,24 @@ def connect_ledger():
     return ledger.connect(DATA / "ledger.sqlite3")
 
 
+def format_calculation(receipt):
+    """CLI text for a calculation check: the full receipt, or one quiet line when nothing was calculable."""
+    if receipt is None:
+        return ""
+    if receipt["operation"] is None:
+        return f"Calculation check: nothing to calculate ({receipt['reason']})."
+    return calc.format_text(receipt)
+
+
 def ask(args):
+    calculate = True if args.calculate else False if args.no_calculate else None
     with closing(connect()) as db, closing(connect_ledger()) as ledger_db:
-        if args.calculate:
-            result = calculate_structured(db, args.question, args.top_k)
-        else:
-            result = answer_structured(db, args.question, args.top_k, ledger_db=ledger_db, max_examples=args.examples)
+        result = ask_structured(db, args.question, args.top_k, ledger_db=ledger_db, max_examples=args.examples,
+                                calculate=calculate)
         interaction_id = ledger.log_interaction(ledger_db, result)
+    print(format_answer(result))
     if result["calculation"] is not None:
-        print(calc.format_text(result["calculation"]))
-        if result["sources"]:
-            print("\nSources:\n" + "\n".join(result["sources"]))
-    else:
-        print(format_answer(result))
+        print("\n" + format_calculation(result["calculation"]))
     if result["examples"]:
         used = ", ".join(f"#{e['interaction_id']} ({e['verdict']}, similarity {e['score']:.2f})" for e in result["examples"])
         print(f"\nReviewed examples used: {used}")
@@ -487,8 +515,11 @@ def main(argv=None):
     ask_parser.add_argument("--top-k", type=positive_int, default=5)
     ask_parser.add_argument("--examples", type=non_negative_int, default=DEFAULT_EXAMPLES,
                             help="Max reviewed past answers to include as examples (0 disables)")
-    ask_parser.add_argument("--calculate", action="store_true",
-                            help="Print a verified calculation receipt: the model picks cited figures, Python does the math")
+    check = ask_parser.add_mutually_exclusive_group()
+    check.add_argument("--calculate", action="store_true",
+                       help="Always run the calculation check, even if the question does not look numeric")
+    check.add_argument("--no-calculate", action="store_true",
+                       help="Skip the calculation check (one model call instead of two)")
     feedback_parser = commands.add_parser("feedback", help="Approve, reject or correct a logged answer")
     feedback_parser.add_argument("interaction_id", type=positive_int)
     verdict = feedback_parser.add_mutually_exclusive_group(required=True)

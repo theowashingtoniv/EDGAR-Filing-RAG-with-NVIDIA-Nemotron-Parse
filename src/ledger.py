@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS interactions (
     embedding_model TEXT NOT NULL,
     embedding_endpoint TEXT NOT NULL,
     example_ids TEXT NOT NULL,         -- JSON list of interaction ids used as examples
-    calculation TEXT                   -- JSON calculation receipt (src/calc.py); NULL for plain answers
+    calculation TEXT                   -- JSON calculation receipt (src/calc.py); NULL when no check ran
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,7 +70,7 @@ def connect(path):
 
 
 def log_interaction(db, result):
-    """Store one answer_structured() or calculate_structured() result. Returns the new interaction id."""
+    """Store one ask_structured() / answer_structured() result, with its calculation receipt if any. Returns the id."""
     retrieved = [{key: match[key] for key in ("accession", "page", "part", "score", "text", "metadata")}
                  for match in result["matches"]]
     vector = result.get("question_vector")
@@ -112,11 +112,15 @@ JSON_FIELDS = ("refs", "sources", "retrieved", "example_ids")
 
 
 def recent_interactions(db, limit=50):
-    """Newest interactions first, each with its latest verdict (None if not yet reviewed)."""
+    """Newest interactions first, each with its latest verdict (None if not yet reviewed) and its calculation
+    check: "verified", "needs review", "none" (checked, nothing to calculate) or None (no check ran)."""
     rows = db.execute(f"""SELECT i.id, i.ts, i.question, i.status, {LATEST_VERDICT},
-                                 CASE WHEN i.calculation IS NULL THEN 'answer' ELSE 'calculation' END
+                                 CASE WHEN i.calculation IS NULL THEN NULL
+                                      WHEN json_extract(i.calculation, '$.operation') IS NULL THEN 'none'
+                                      WHEN json_extract(i.calculation, '$.verified') THEN 'verified'
+                                      ELSE 'needs review' END
                           FROM interactions i ORDER BY i.id DESC LIMIT ?""", (limit,)).fetchall()
-    return [dict(zip(("id", "ts", "question", "status", "verdict", "kind"), row)) for row in rows]
+    return [dict(zip(("id", "ts", "question", "status", "verdict", "check"), row)) for row in rows]
 
 
 def get_interaction(db, interaction_id):

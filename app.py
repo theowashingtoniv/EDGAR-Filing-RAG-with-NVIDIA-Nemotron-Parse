@@ -20,11 +20,6 @@ from src import ledger
 from src.validate import latest_results
 
 ERRORS = (ValueError, KeyError, requests.RequestException, OSError, sqlite3.Error)
-MODES = {
-    "Answer": "Written answer; every claim must cite an excerpt.",
-    "Calculate": "The model picks cited figures; Python checks each quote and does the arithmetic.",
-}
-
 CSS = """
 <style>
 :root {
@@ -39,6 +34,8 @@ CSS = """
       color: var(--text); font-size: .82rem; }
 .rc-bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
           padding: .55rem .85rem; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.rc-bar.sub { border-top: 1px solid var(--line); background: #1a1d20; }
+.quiet { padding: .55rem .85rem; color: var(--muted); font-size: .74rem; border-top: 1px solid var(--line-2); }
 .rc-title { letter-spacing: .16em; text-transform: uppercase; color: var(--strong); font-size: .76rem; }
 .rc-meta { color: var(--muted); font-size: .7rem; margin-left: .8rem; }
 .chip { border: 1px solid #4a5057; padding: .12rem .55rem; font-size: .68rem; letter-spacing: .14em;
@@ -136,22 +133,25 @@ def show_flash():
 
 # ----------------------------------------------------------------------------- status chips
 
-def status_chip(interaction):
-    status, calculation = interaction["status"], interaction["calculation"]
-    if calculation is not None:
-        label, tone = {"answered": ("Verified", "ok"), "not_calculable": ("No calculation", "muted"),
-                       "no_context": ("No context", "muted")}.get(status, ("Not verified", "bad"))
-    else:
-        # A written answer only passed a citation-format check, so it is never shown as "verified".
-        label, tone = {"answered": ("Cited", ""), "invalid_citations": ("Citation check failed", "bad"),
-                       "no_context": ("No context", "muted")}.get(status, (status, ""))
+def answer_chip(interaction):
+    # A written answer only passed a citation-format check, so it is never shown as "verified".
+    label, tone = {"answered": ("Cited", ""), "invalid_citations": ("Citation check failed", "bad"),
+                   "no_context": ("No context", "muted"),
+                   # statuses of records from the former separate Calculate mode
+                   "unverified": ("Not verified", "bad"), "not_calculable": ("No calculation", "muted")}.get(
+        interaction["status"], (interaction["status"], ""))
     return f'<span class="chip {tone}">{esc(label)}</span>'
+
+
+def check_chip(receipt):
+    return ('<span class="chip ok">Verified</span>' if receipt["verified"]
+            else '<span class="chip bad">Needs review</span>')
 
 
 def header_bar(title, interaction):
     meta = f"#{interaction['id']} &middot; {esc(when(interaction['ts']))} UTC &middot; {esc(interaction['chat_model'] or 'no model call')}"
     return (f'<div class="rc-bar"><div><span class="rc-title">{esc(title)}</span>'
-            f'<span class="rc-meta">{meta}</span></div>{status_chip(interaction)}</div>'
+            f'<span class="rc-meta">{meta}</span></div>{answer_chip(interaction)}</div>'
             f'<div class="rc-q"><span class="k">Question</span>{esc(interaction["question"])}</div>')
 
 
@@ -194,14 +194,16 @@ def input_statuses(receipt):
     return ["fail" if _input_tag(entry) in failed else "pass" for entry in receipt["inputs"]]
 
 
-def receipt_html(interaction):
-    receipt = interaction["calculation"]
+def receipt_html(receipt):
+    """The calculation check: sub-header, result, formula and audit columns, audited inputs, proportion bar."""
     verified = receipt["verified"]
-    parts = ['<div class="rc">', header_bar("Calculation receipt", interaction)]
+    parts = ['<div class="rc-bar sub"><div><span class="rc-title">Calculation receipt</span>'
+             '<span class="rc-meta">validates the answer &middot; figures picked by the model, math done in Python</span>'
+             f'</div>{check_chip(receipt)}</div>']
 
     label = receipt["label"] or "Result"
     value = receipt["display"] if receipt["result"] is not None else "&mdash;"
-    why = "" if verified else f'<div class="why">{esc(receipt["reason"] or interaction["answer"])}</div>'
+    why = "" if verified else f'<div class="why">{esc(receipt["reason"])}</div>'
     parts.append(f'<div class="rc-result"><div><span class="k">{esc(label)}</span>'
                  f'<span class="v{" ok" if verified else ""}">{esc(value) if receipt["result"] is not None else value}</span>'
                  f'</div>{why}</div>')
@@ -249,11 +251,11 @@ def receipt_html(interaction):
                      f'<div class="bar-fill" style="width:{pct:.2f}%"></div></div>'
                      '<div class="bar-scale"><span>0%</span><span>50%</span><span>100%</span></div>'
                      f'<div class="bar-cap">{esc(bar["caption"])}</div></div>')
-    parts.append("</div>")
     return "".join(parts)
 
 
-def answer_html(interaction):
+def record_html(interaction):
+    """One record: the written answer and its sources, then the calculation receipt that validates it."""
     parts = ['<div class="rc">', header_bar("Answer record", interaction)]
     parts.append(f'<div class="sec"><span class="k">Answer</span><div class="ans">{esc(interaction["answer"])}</div></div>')
     if interaction["raw_answer"] and interaction["status"] != "answered":
@@ -262,6 +264,11 @@ def answer_html(interaction):
     if interaction["sources"]:
         items = "".join(f"<li>{esc(source)}</li>" for source in interaction["sources"])
         parts.append(f'<div class="sec"><span class="k">Sources</span><ul class="src">{items}</ul></div>')
+    receipt = interaction["calculation"]
+    if receipt is not None and receipt["operation"] is not None:
+        parts.append(receipt_html(receipt))
+    elif receipt is not None:
+        parts.append(f'<div class="quiet">Calculation check: nothing to calculate &middot; {esc(receipt["reason"])}</div>')
     parts.append("</div>")
     return "".join(parts)
 
@@ -271,10 +278,9 @@ def answer_html(interaction):
 def cited_pages(interaction):
     """(citation label, chunk, quotes on that page) for each distinct cited page, in citation order."""
     retrieved, pages = interaction["retrieved"], {}
+    refs = [(ref, None) for ref in interaction["refs"]]
     if interaction["calculation"] is not None:
-        refs = [(entry["ref"], entry["quote"]) for entry in interaction["calculation"]["inputs"]]
-    else:
-        refs = [(ref, None) for ref in interaction["refs"]]
+        refs += [(entry["ref"], entry["quote"]) for entry in interaction["calculation"]["inputs"]]
     for ref, quote in refs:
         if not isinstance(ref, int) or not 1 <= ref <= len(retrieved):
             continue
@@ -374,7 +380,7 @@ def render_interaction(interaction_id, key):
         st.warning(f"Record #{interaction_id} was not found in the ledger.")
         return
     prefix = f"{key}-{interaction['id']}"
-    st.html(receipt_html(interaction) if interaction["calculation"] is not None else answer_html(interaction))
+    st.html(record_html(interaction))
     if interaction["example_ids"]:
         st.caption("Reviewed examples used in the prompt: " + ", ".join(f"#{i}" for i in interaction["example_ids"]))
     evidence, actions = st.columns([1.3, 1], gap="medium", border=True)
@@ -394,22 +400,21 @@ def render_interaction(interaction_id, key):
 
 def ask_tab(top_k, max_examples):
     with st.form("ask"):
-        mode = st.radio("Mode", list(MODES), horizontal=True, key="mode", captions=list(MODES.values()))
         question = st.text_area("Question", key="question",
                                 placeholder="e.g. What was Seagate's net margin in fiscal 2026?")
         submitted = st.form_submit_button("Run", type="primary")
+    st.caption("Every answer must cite the excerpts it uses. When the question involves arithmetic (a margin, "
+               "growth, ratio, difference or total), a calculation receipt below the answer re-checks the figures "
+               "against the filing and redoes the math in Python.")
     if submitted:
         if not question.strip():
             st.warning("Type a question first.")
         else:
             try:
-                with st.spinner("Retrieving excerpts and asking the model..."):
+                with st.spinner("Retrieving excerpts, answering, and checking any calculation..."):
                     with closing(rag.connect()) as db, closing(rag.connect_ledger()) as ledger_db:
-                        if mode == "Calculate":
-                            result = rag.calculate_structured(db, question.strip(), top_k)
-                        else:
-                            result = rag.answer_structured(db, question.strip(), top_k,
-                                                           ledger_db=ledger_db, max_examples=max_examples)
+                        result = rag.ask_structured(db, question.strip(), top_k,
+                                                    ledger_db=ledger_db, max_examples=max_examples)
                         st.session_state["last_interaction"] = ledger.log_interaction(ledger_db, result)
             except ERRORS as exc:
                 st.error(f"Error: {exc}")
@@ -425,8 +430,8 @@ def history_tab():
     if not rows:
         st.info("Nothing to show yet. Questions asked here or with `python edgar_rag.py ask` appear in this list.")
         return
-    st.dataframe([{"ID": row["id"], "Asked (UTC)": when(row["ts"]), "Type": row["kind"], "Question": row["question"],
-                   "Status": row["status"], "Review": row["verdict"] or "not reviewed"} for row in rows],
+    st.dataframe([{"ID": row["id"], "Asked (UTC)": when(row["ts"]), "Question": row["question"],
+                   "Answer": row["status"], "Calculation": row["check"] or "", "Review": row["verdict"] or "not reviewed"} for row in rows],
                  hide_index=True)
     questions = {row["id"]: row["question"] for row in rows}
     selected = st.selectbox("Open a record to review", list(questions), key="history-pick",
@@ -465,13 +470,13 @@ def main():
     st.set_page_config(page_title="EDGAR Filing Audit", layout="wide")
     st.html(CSS)
     st.html('<div class="audit-head"><div class="t">EDGAR Filing Audit</div>'
-            '<div class="s">Answers and calculations from indexed SEC filing pages &middot; citations checked, '
-            'arithmetic recomputed in Python &middot; verify against the source &middot; not financial advice</div></div>')
+            '<div class="s">Cited answers from indexed SEC filing pages &middot; citations checked, '
+            'any arithmetic re-checked in Python &middot; verify against the source &middot; not financial advice</div></div>')
     show_flash()
     with st.sidebar:
         st.html('<span class="k">Settings</span>')
         top_k = st.slider("Excerpts to retrieve (top-k)", 1, 10, 5)
-        max_examples = st.slider("Reviewed examples in prompt (Answer mode)", 0, 5, rag.DEFAULT_EXAMPLES,
+        max_examples = st.slider("Reviewed examples in prompt", 0, 5, rag.DEFAULT_EXAMPLES,
                                  help="Approved or corrected answers to similar past questions. 0 turns this off.")
     # key + on_change="rerun" make the selected tab persist when saving a review reruns the app.
     ask, history, index = st.tabs(["Ask", "Review history", "Index"], key="tab", on_change="rerun")

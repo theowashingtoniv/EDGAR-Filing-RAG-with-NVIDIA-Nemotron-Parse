@@ -33,6 +33,7 @@ class AppTests(unittest.TestCase):
         self.data = Path(self.tmp.name)
         self.answer_text = "Revenue was $42 million <b>bold</b>. [1]"
         self.calculation = CALCULATION
+        self.calls = []  # system prompt of each chat call, to count model calls per question
         for patcher in (patch.object(rag, "DATA", self.data), patch.dict(os.environ, ENV),
                         patch.object(rag, "embed", return_value=[1.0, 0.0]),
                         patch.object(rag, "api_post", side_effect=self.chat)):
@@ -52,6 +53,7 @@ class AppTests(unittest.TestCase):
         record_result(self.metadata, 4, ["empty content"], quarantine_dir=self.data / "quarantine")
 
     def chat(self, path, payload):
+        self.calls.append("calc" if payload["messages"][0]["content"] == rag.CALC_SYSTEM_PROMPT else "answer")
         if payload["messages"][0]["content"] == rag.CALC_SYSTEM_PROMPT:
             content = "Here you go:\n```json\n" + json.dumps(self.calculation) + "\n```"
         else:
@@ -66,8 +68,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(at.exception, at.exception)
         return at
 
-    def run_question(self, at, question, mode):
-        at.radio(key="mode").set_value(mode)
+    def run_question(self, at, question):
         at.text_area(key="question").input(question)
         next(button for button in at.tabs[0].button if button.label == "Run").click()
         at.run()
@@ -82,18 +83,26 @@ class AppTests(unittest.TestCase):
             return [(f["verdict"], f["corrected_answer"], f["note"])
                     for f in ledger.get_interaction(ledger_db, interaction_id)["feedback"]]
 
-    def test_calculation_receipt_and_review_actions(self):
+    def test_answer_with_receipt_and_review_actions(self):
+        self.answer_text = "Net margin was 25% [1]."
         at = self.app()
-        self.run_question(at, "What was the net margin?", "Calculate")
+        self.assertNotIn("Mode", [radio.label for radio in at.radio])  # one flow: nothing to choose
+        self.run_question(at, "What was the net margin?")
+        self.assertEqual(self.calls, ["answer", "calc"])
         page = self.html(at.tabs[0])
-        for expected in ("Calculation receipt", '<span class="chip ok">Verified</span>', '<span class="v ok">25%</span>',
-                         "Formula &amp; substitution</span>", "Audit steps &amp; verification &middot; 15 checks &middot; 15 pass &middot; 0 fail",
-                         '<div class="grid2">', "Net margin\n  = Net income / Revenue \u00d7 100", "\u2502 ----- \u2502 \u00d7 100", "  = 25%</code>",
+        # The written answer and its receipt are one record, answer first.
+        self.assertLess(page.index("Net margin was 25% [1]."), page.index("Calculation receipt"))
+        for expected in ("Answer record", '<span class="chip ">Cited</span>', '<span class="chip ok">Verified</span>',
+                         '<span class="v ok">25%</span>', "Formula &amp; substitution</span>",
+                         "Audit steps &amp; verification &middot; 16 checks &middot; 16 pass &middot; 0 fail",
+                         '<div class="grid2">', "Net margin\n  = Net income / Revenue \u00d7 100",
+                         "\u2502 ----- \u2502 \u00d7 100", "  = 25%</code>",
                          "&ldquo;net income was $10.5 million&rdquo;", "10.5 million USD", "[1] p.3",
                          'class="bar-fill" style="width:25.00%"', "Net income = 25% of Revenue",
                          "The scale cancels out in a division.", "Net income [1] p.3 \u00b7 source checks",
                          "citation PASS \u00b7 quote PASS \u00b7 value PASS \u00b7 scale PASS",
-                         '<td class="chk pass">PASS</td>'):
+                         '<td class="chk pass">PASS</td>', "Written answer states this result",
+                         "answer says 25; Python got 25"):
             self.assertIn(expected, page)
         self.assertEqual(len(at.tabs[0].get("image")), 1)
 
@@ -105,40 +114,55 @@ class AppTests(unittest.TestCase):
 
         at.button(key="edit-ask-1").click()
         at.run()
-        self.assertEqual(at.text_area(key="corrected-ask-1").value, "Net margin = 25% [1]")
-        at.text_area(key="corrected-ask-1").input("Net margin = 25.0% [1]")
+        self.assertEqual(at.text_area(key="corrected-ask-1").value, "Net margin was 25% [1].")
+        at.text_area(key="corrected-ask-1").input("Net margin was 25.0% [1].")
         next(button for button in at.tabs[0].button if button.label == "Save correction").click()
         at.run()
         self.assertFalse(at.exception, at.exception)
-        self.assertEqual(self.feedback()[-1], ("corrected", "Net margin = 25.0% [1]", "checked against the filing"))
+        self.assertEqual(self.feedback()[-1], ("corrected", "Net margin was 25.0% [1].", "checked against the filing"))
 
         at.button(key="reject-ask-1").click()
         at.run()
         self.assertEqual(self.feedback()[-1][0], "rejected")
         history = at.tabs[1].dataframe[0].value
-        self.assertEqual((list(history["Type"]), list(history["Review"])), (["calculation"], ["rejected"]))
+        self.assertEqual((list(history["Answer"]), list(history["Calculation"]), list(history["Review"])),
+                         (["answered"], ["verified"], ["rejected"]))
 
-    def test_unverified_receipt_and_escaped_answer(self):
+    def test_receipt_needs_review_and_plain_question_skips_check(self):
         self.calculation = {**CALCULATION, "inputs": [dict(CALCULATION["inputs"][0], quote="net income was $11 million"),
                                                       CALCULATION["inputs"][1]]}
         at = self.app()
-        self.run_question(at, "What was the net margin?", "Calculate")
+        self.run_question(at, "What was the net margin?")
         page = self.html(at.tabs[0])
-        self.assertIn('<span class="chip bad">Not verified</span>', page)
+        self.assertIn('<span class="chip ">Cited</span>', page)  # the answer itself still passed its citation check
+        self.assertIn('<span class="chip bad">Needs review</span>', page)
         self.assertIn('<li class="fail"><span class="mk">FAIL</span>', page)
         self.assertIn('<td class="chk fail">FAIL</td>', page)  # the failing input is flagged in the inputs table
         self.assertIn("quote FAIL", page)
         self.assertIn('<span class="v">25%</span>', page)  # computed, but not shown in the accent color
         with closing(rag.connect_ledger()) as ledger_db:
-            self.assertEqual(ledger.get_interaction(ledger_db, 1)["status"], "unverified")
+            stored = ledger.get_interaction(ledger_db, 1)
+        self.assertEqual((stored["status"], stored["calculation"]["verified"]), ("answered", False))
 
-        self.run_question(at, "Revenue?", "Answer")
+        self.calls.clear()
+        self.run_question(at, "Revenue?")  # a plain lookup: one model call, no receipt
+        self.assertEqual(self.calls, ["answer"])
         page = self.html(at.tabs[0])
         self.assertIn("Answer record", page)
-        self.assertIn('<span class="chip ">Cited</span>', page)
+        self.assertNotIn("Calculation", page)
         self.assertIn("&lt;b&gt;bold&lt;/b&gt;", page)  # model text is escaped, never rendered as HTML
         self.assertNotIn("<b>bold</b>", page)
         self.assertIn("rendered page 3: https://www.sec.gov/example", page)
+
+    def test_nothing_to_calculate_is_a_quiet_note(self):
+        self.calculation = {"operation": None, "reason": "No figures for 2024."}
+        at = self.app()
+        self.run_question(at, "How did revenue change in 2024?")
+        page = self.html(at.tabs[0])
+        self.assertIn("Calculation check: nothing to calculate &middot; No figures for 2024.", page)
+        self.assertNotIn("Calculation receipt", page)
+        self.assertNotIn("Needs review", page)
+        self.assertEqual(list(at.tabs[1].dataframe[0].value["Calculation"]), ["none"])
 
     def test_index_tab_and_missing_configuration(self):
         at = self.app()
@@ -148,7 +172,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(metrics, {"Pages passing validation": "1", "Pages quarantined": "1"})
         self.assertEqual(index.dataframe[1].value["Problems"][0], "empty content")
         with patch.dict(os.environ, {"CHAT_MODEL": ""}):
-            self.run_question(at, "Revenue?", "Calculate")
+            self.run_question(at, "Revenue?")
         self.assertIn("Set CHAT_MODEL", at.tabs[0].error[0].value)
 
 

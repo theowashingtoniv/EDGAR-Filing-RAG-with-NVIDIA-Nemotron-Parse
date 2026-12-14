@@ -107,34 +107,41 @@ is told they are guidance only, not evidence, so citations must still come from
 the current excerpts. Use `ask --examples 0` to turn this off, or `--examples N`
 to change the limit. Approvals of "I don't know" answers are not reused.
 
-## Calculations
-
-For a question that needs arithmetic (a margin, growth rate, ratio, difference,
-or total), use calculation mode:
-
-```bash
-python edgar_rag.py ask "What was the net margin in fiscal 2026?" --calculate
-```
-
-The chat model only *chooses the inputs*: for each figure it returns the exact
-quote from an excerpt, the number, its scale (thousand, million, billion), unit,
-and `[n]` citation. Python then checks every input (the citation exists, the
-quote appears word-for-word in the cited excerpt, the number appears in the
-quote, the scale is understood, units match, inputs are distinct, no division by
-zero), converts scales, and does the arithmetic itself. The model's own stated
-result is shown only as a cross-check. A result is marked verified only when
-every check passes; otherwise the receipt shows which check failed. Supported
-operations: `percent_of`, `percent_change`, `ratio`, `difference`, `sum`.
-
-The CLI prints a calculation receipt: the formula with numbers substituted, each
-check as PASS/FAIL, and the sources. Calculations are logged to the ledger and
-reviewed like answers. Verification proves the figures were quoted and the
-arithmetic is right, not that they were the right figures to use: check the
-period and line item against the page.
-
 The ledger is separate from `data/index.sqlite3`, so rebuilding the index keeps
 your feedback. Like the rest of `data/`, it stays local and git-ignored; keep it
 private if your questions are sensitive.
+
+## Calculation check
+
+There is one way to ask. When the question involves arithmetic (a margin,
+growth, change, ratio, difference, total, percentage, or comparison), `ask`
+first writes the cited answer as usual, then runs a **calculation check** on the
+same retrieved excerpts and prints a calculation receipt under the answer:
+
+```bash
+python edgar_rag.py ask "What was the net margin in fiscal 2026?"
+```
+
+For the check, the chat model only *chooses the inputs*: for each figure it
+returns the exact quote from an excerpt, the number, its scale (thousand,
+million, billion), unit, and `[n]` citation (the same numbering as the answer).
+Python then checks every input (the citation exists, the quote appears
+word-for-word in the cited excerpt, the number appears in the quote, the scale
+is understood, units match, inputs are distinct, no division by zero), converts
+scales, and does the arithmetic itself. A receipt is **verified** only when every
+check passes; otherwise it is marked **needs review** and shows which check
+failed. Two notes never block verification: whether the model's own result
+agrees with Python, and whether the written answer states the same number.
+Supported operations: `percent_of`, `percent_change`, `ratio`, `difference`,
+`sum`. If none fits, a one-line note says there was nothing to calculate.
+
+The answer and its receipt are logged as one ledger record and reviewed
+together. The check costs a second chat-model call, so it runs only for
+questions that look numeric and only when the answer passed its citation check;
+`--calculate` forces it for any question and `--no-calculate` skips it.
+Verification proves the figures were quoted and the arithmetic is right, not
+that they were the right figures to use: check the period and line item against
+the page.
 
 ## Web UI
 
@@ -145,17 +152,19 @@ with the same environment variables as the CLI, then open http://localhost:8501:
 streamlit run app.py
 ```
 
-- **Ask**: choose *Answer* (a cited written answer) or *Calculate* (a
-  calculation receipt), then review it with **Approve**, **Edit Correction**, or
-  **Reject**. Questions asked here are logged to the feedback ledger like `ask`.
-  A calculation receipt shows, top to bottom: the result; a two-column box with
+- **Ask**: type a question and press **Run**. You get the cited answer and its
+  sources and, for numeric questions, the calculation receipt underneath; then
+  review the record with **Approve**, **Edit Correction**, or **Reject**.
+  Questions asked here are logged to the feedback ledger like `ask`. The
+  calculation receipt shows, top to bottom: the result; a two-column box with
   the formula and substitution in plain-text math on the left and the numbered
   audit checks on the right; an audited-inputs table (item, value used, the
   quote as written in the filing, `[n]` citation with page, and PASS/FAIL); a
   proportion bar; and the cited page image beside the review buttons. All
   retrieved excerpts are in an expander below.
 - **Review history**: every logged question (from the UI or the CLI) with its
-  latest review; filter to unreviewed ones and review them.
+  answer status, calculation check (verified, needs review, none, or blank when
+  no check ran), and latest review; filter to unreviewed ones and review them.
 - **Index**: indexed filings, their rendered pages and chunk counts, and pages
   that passed or were quarantined by validation (latest result per page).
 

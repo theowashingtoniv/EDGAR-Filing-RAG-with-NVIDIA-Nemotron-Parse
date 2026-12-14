@@ -58,10 +58,15 @@ class LedgerTests(unittest.TestCase):
         with closing(ledger.connect(path)) as db:
             self.assertIsNone(ledger.get_interaction(db, 1)["calculation"])
             result = make_result("New?", [1.0, 0.0])
-            result["calculation"] = {"verified": True, "display": "25%"}
+            result["calculation"] = {"operation": "percent_of", "verified": True, "display": "25%"}
             new_id = ledger.log_interaction(db, result)
             self.assertEqual(ledger.get_interaction(db, new_id)["calculation"]["display"], "25%")
-            self.assertEqual([row["kind"] for row in ledger.recent_interactions(db)], ["calculation", "answer"])
+            result["calculation"] = {"operation": None, "verified": False}
+            ledger.log_interaction(db, result)
+            result["calculation"] = {"operation": "ratio", "verified": False}
+            ledger.log_interaction(db, result)
+            self.assertEqual([row["check"] for row in ledger.recent_interactions(db)],
+                             ["needs review", "none", "verified", None])
 
     def test_approved_examples_selection(self):
         def logged(question, vector, *verdicts, **kwargs):

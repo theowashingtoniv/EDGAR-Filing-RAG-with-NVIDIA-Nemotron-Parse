@@ -125,42 +125,87 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(rows, [(1, "[]"), (2, "[1]"), (3, "[]")])
         self.assertTrue((Path(self.tmp.name) / "ledger.sqlite3").exists())
 
-    def test_calculate_structured_and_cli(self):
+    def test_ask_structured_combines_answer_and_receipt(self):
         plan = {"operation": "percent_of", "label": "Net margin", "inputs": [
             {"role": "part", "name": "Net income", "value": 10.5, "scale": "million", "unit": "USD",
              "quote": "net income was $10.5 million", "ref": 1},
             {"role": "whole", "name": "Revenue", "value": 42, "scale": "million", "unit": "USD",
              "quote": "Revenue was $42 million", "ref": 1}]}
-        replies = []
+        replies = {"answer": "Net margin was 25% [1].", "calc": None}
+        calls = []
 
         def chat(path, payload):
-            replies.append(payload)
-            return {"choices": [{"message": {"content": "Sure.\n```json\n" + json.dumps(plan) + "\n```"}}]}
+            kind = "calc" if payload["messages"][0]["content"] == rag.CALC_SYSTEM_PROMPT else "answer"
+            calls.append((kind, payload))
+            content = replies["answer"] if kind == "answer" else replies["calc"] or "Sure.\n```json\n" + json.dumps(plan) + "\n```"
+            return {"choices": [{"message": {"content": content}}]}
 
-        self.assertEqual(rag.calculate_structured(self.db, "Margin?", 5)["status"], "no_context")
+        empty = rag.ask_structured(self.db, "What was the margin?", 5)
+        self.assertEqual((empty["status"], empty["calculation"]), ("no_context", None))
         with patch.object(rag, "embed", return_value=[1.0, 0.0]), patch.object(rag, "api_post", side_effect=chat):
             rag.index_page(self.db, self.metadata, 3, "Revenue was $42 million and net income was $10.5 million.")
-            result = rag.calculate_structured(self.db, "Margin?", 5)
-            self.assertEqual(replies[0]["messages"][0]["content"], rag.CALC_SYSTEM_PROMPT)
-            self.assertIn('"percent_change": growth or decline', replies[0]["messages"][1]["content"])
-            self.assertEqual((result["status"], result["answer"], result["refs"]), ("answered", "Net margin = 25% [1]", [1]))
+            result = rag.ask_structured(self.db, "What was the net margin?", 5)
+            self.assertEqual([kind for kind, _ in calls], ["answer", "calc"])
+            calc_prompt = calls[1][1]["messages"][1]["content"]
+            self.assertIn('"percent_change": growth or decline', calc_prompt)
+            self.assertIn("Net margin was 25% [1].", calc_prompt)  # the receipt checks the answer that was written
+            self.assertEqual((result["status"], result["answer"], result["refs"]), ("answered", "Net margin was 25% [1].", [1]))
             self.assertIn("rendered page 3", result["sources"][0])
-            self.assertTrue(result["calculation"]["verified"])
+            receipt = result["calculation"]
+            self.assertTrue(receipt["verified"])
+            self.assertEqual((receipt["display"], receipt["checks"][-1]["status"]), ("25%", "pass"))
+
+            calls.clear()
+            self.assertIsNone(rag.ask_structured(self.db, "What was revenue?", 5)["calculation"])  # plain lookup
+            self.assertIsNotNone(rag.ask_structured(self.db, "What was revenue?", 5, calculate=True)["calculation"])
+            self.assertIsNone(rag.ask_structured(self.db, "What was the margin?", 5, calculate=False)["calculation"])
+            self.assertEqual([kind for kind, _ in calls], ["answer", "answer", "calc", "answer"])
 
             out = io.StringIO()
             with redirect_stdout(out):
-                self.assertEqual(rag.main(["ask", "Margin?", "--calculate"]), 0)
-            self.assertIn("CALCULATION RECEIPT [VERIFIED]", out.getvalue())
-            self.assertIn("Interaction #1 logged", out.getvalue())
+                self.assertEqual(rag.main(["ask", "What was the net margin?"]), 0)
+                self.assertEqual(rag.main(["ask", "What was the net margin?", "--no-calculate"]), 0)
+            text = out.getvalue()
+            self.assertLess(text.index("Net margin was 25% [1]."), text.index("CALCULATION RECEIPT [VERIFIED]"))
+            self.assertEqual(text.count("CALCULATION RECEIPT"), 1)
+            self.assertIn("Interaction #2 logged", text)
             with closing(rag.connect_ledger()) as ledger_db:
-                stored = ledger.get_interaction(ledger_db, 1)
-            self.assertEqual((stored["status"], stored["calculation"]["display"]), ("answered", "25%"))
+                first, second = ledger.get_interaction(ledger_db, 1), ledger.get_interaction(ledger_db, 2)
+            self.assertEqual((first["status"], first["answer"], first["calculation"]["display"]),
+                             ("answered", "Net margin was 25% [1].", "25%"))
+            self.assertIsNone(second["calculation"])
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                rag.main(["ask", "x", "--calculate", "--no-calculate"])
 
             plan = {"operation": None, "reason": "No figures for 2024."}
-            self.assertEqual(rag.calculate_structured(self.db, "2024?", 5)["answer"], "No calculation: No figures for 2024.")
-            with patch.object(rag, "api_post", return_value={"choices": [{"message": {"content": "not json"}}]}):
-                broken = rag.calculate_structured(self.db, "Margin?", 5)
-            self.assertEqual(broken["status"], "unverified")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rag.main(["ask", "How did revenue change in 2024?"])
+            self.assertIn("Calculation check: nothing to calculate (No figures for 2024.).", out.getvalue())
+
+            replies["calc"] = "not json"
+            broken = rag.ask_structured(self.db, "What was the net margin?", 5)
+            self.assertEqual((broken["status"], broken["calculation"]["operation"]), ("answered", None))
+            self.assertIn("not a usable calculation plan", broken["calculation"]["reason"])
+
+            def calc_fails(path, payload):
+                if payload["messages"][0]["content"] == rag.CALC_SYSTEM_PROMPT:
+                    raise rag.requests.ConnectionError("model offline")
+                return chat(path, payload)
+            with patch.object(rag, "api_post", side_effect=calc_fails):
+                offline = rag.ask_structured(self.db, "What was the net margin?", 5)
+            self.assertEqual(offline["answer"], "Net margin was 25% [1].")  # the answer survives a failed check
+            self.assertIn("could not run (model offline)", offline["calculation"]["reason"])
+
+            calls.clear()
+            replies["answer"] = "No citation here."
+            uncited = rag.ask_structured(self.db, "What was the net margin?", 5)
+            self.assertEqual((uncited["status"], uncited["calculation"], len(calls)), ("invalid_citations", None, 1))
+        for question, expected in [("What was the gross margin?", True), ("How much did revenue grow?", True),
+                                   ("Total capital returned to shareholders", True), ("Revenue vs. 2025", True),
+                                   ("What % of sales was R&D?", True), ("What was revenue?", False),
+                                   ("Who is the CEO?", False), ("Describe the risk factors", False)]:
+            self.assertEqual(rag.wants_calculation(question), expected, question)
         self.assertEqual(rag.parse_json_object('x {"a": 1} y {"b": 2}'), {"a": 1})
         self.assertIsNone(rag.parse_json_object("[1, 2]"))
         self.assertIsNone(rag.parse_json_object("{broken"))

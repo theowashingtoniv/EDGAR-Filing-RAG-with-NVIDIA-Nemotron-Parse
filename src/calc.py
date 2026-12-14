@@ -360,3 +360,36 @@ def format_text(receipt):
         lines += [f"  [{item['status'].upper():4}] {item['label']}" + (f" - {item['detail']}" if item["detail"] else "")
                   for item in receipt["checks"]]
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------- answer cross-check
+
+CITATION_LABEL = re.compile(r"\[\d+\]")
+
+
+def check_against_answer(receipt, answer):
+    """Add a note-or-pass check: does the written answer state the result Python computed?
+
+    A number in the answer matches when the computed result rounds to it at the answer's own precision
+    (26.2295 matches "26.2%" and "26%"); for amounts, a thousand-fold scale difference is tolerated
+    ($810 million vs "$0.81 billion"). It never fails the receipt: the arithmetic is verified on its own.
+    """
+    result = receipt.get("result")
+    if result is None or not answer:
+        return receipt
+    text = CITATION_LABEL.sub(" ", answer)
+    targets = [abs(result)] if receipt["result_unit"] == "%" or receipt["operation"] == "ratio" else \
+        [abs(result), abs(result) / 1000, abs(result) * 1000]
+    found = []
+    for raw in NUMBER_IN_TEXT.findall(text):
+        number = float(raw.replace(",", ""))
+        tolerance = 0.5 * 10 ** -(len(raw.split(".")[1]) if "." in raw else 0)
+        if any(abs(number - target) <= tolerance + 1e-9 for target in targets):
+            found.append(raw)
+    if found:
+        receipt["checks"].append({"status": "pass", "label": "Written answer states this result",
+                                  "detail": f"answer says {found[0]}; Python got {fmt(result, 4)}"})
+    else:
+        receipt["checks"].append({"status": "note", "label": "Written answer states this result",
+                                  "detail": f"no matching number in the answer; Python got {fmt(result, 4)}"})
+    return receipt
