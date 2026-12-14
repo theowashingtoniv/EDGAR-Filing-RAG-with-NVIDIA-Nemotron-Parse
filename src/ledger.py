@@ -99,6 +99,34 @@ def add_feedback(db, interaction_id, verdict, corrected_answer=None, note=None):
     return cursor.lastrowid
 
 
+LATEST_VERDICT = "(SELECT verdict FROM feedback WHERE interaction_id = i.id ORDER BY id DESC LIMIT 1)"
+JSON_FIELDS = ("refs", "sources", "retrieved", "example_ids")
+
+
+def recent_interactions(db, limit=50):
+    """Newest interactions first, each with its latest verdict (None if not yet reviewed)."""
+    rows = db.execute(f"""SELECT i.id, i.ts, i.question, i.status, {LATEST_VERDICT}
+                          FROM interactions i ORDER BY i.id DESC LIMIT ?""", (limit,)).fetchall()
+    return [dict(zip(("id", "ts", "question", "status", "verdict"), row)) for row in rows]
+
+
+def get_interaction(db, interaction_id):
+    """One interaction with its JSON fields decoded and its feedback history (oldest first); None if missing."""
+    cursor = db.execute("""SELECT id, ts, question, status, answer, raw_answer, refs, sources, retrieved,
+                           chat_model, embedding_model, example_ids FROM interactions WHERE id = ?""", (interaction_id,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    interaction = dict(zip([column[0] for column in cursor.description], row))
+    for field in JSON_FIELDS:
+        interaction[field] = json.loads(interaction[field])
+    interaction["feedback"] = [
+        dict(zip(("id", "ts", "verdict", "corrected_answer", "note"), feedback))
+        for feedback in db.execute("""SELECT id, ts, verdict, corrected_answer, note FROM feedback
+                                      WHERE interaction_id = ? ORDER BY id""", (interaction_id,))]
+    return interaction
+
+
 def approved_examples(db, question_vector, embedding_model, embedding_endpoint, k=3, min_score=EXAMPLE_MIN_SCORE):
     """Return up to k reviewed past Q&A pairs whose questions are most similar to question_vector.
 

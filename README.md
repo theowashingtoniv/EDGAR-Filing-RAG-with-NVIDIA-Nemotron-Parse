@@ -111,11 +111,37 @@ The ledger is separate from `data/index.sqlite3`, so rebuilding the index keeps
 your feedback. Like the rest of `data/`, it stays local and git-ignored; keep it
 private if your questions are sensitive.
 
+## Web UI
+
+A Streamlit page wraps the same pipeline. Start it from the repository root,
+with the same environment variables as the CLI, then open http://localhost:8501:
+
+```bash
+streamlit run app.py
+```
+
+- **Ask**: ask a question and see the answer, its sources, the cited rendered
+  page images, and every retrieved excerpt; then approve, reject, or correct it.
+  Questions asked here are logged to the feedback ledger like `ask`.
+- **Review history**: every logged question (from the UI or the CLI) with its
+  latest review; filter to unreviewed ones and review them.
+- **Index**: indexed filings, their rendered pages and chunk counts, and pages
+  that passed or were quarantined by validation (latest result per page).
+
+The sidebar sets how many excerpts to retrieve and how many reviewed examples
+to include. Ingestion stays on the CLI because it is slow and pages are chosen
+by hand. Dollar signs in answers are escaped so Streamlit does not render them
+as math.
+
+By default everything lives in `data/` under the working directory. Set
+`EDGAR_DATA_DIR` to use another folder (for example a Docker volume); the CLI
+and the UI both honor it.
+
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-Tests use local fixtures and mocked services; a live SEC/NVIDIA run requires
+Tests use local fixtures and mocked services (the UI tests run `app.py` headlessly and are skipped if Streamlit is not installed); a live SEC/NVIDIA run requires
 the configuration and credentials above.

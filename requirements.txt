@@ -1,3 +1,4 @@
 PyMuPDF==1.26.7
 playwright==1.65.2
 requests==2.34.2
+streamlit==1.68.0

@@ -48,6 +48,24 @@ def _append(path, record):
         f.write(json.dumps(record) + "\n")
 
 
+def latest_results(quarantine_dir=None):
+    """Latest logged outcome per (accession, page), read from both log files, newest first."""
+    folder = Path(quarantine_dir) if quarantine_dir is not None else DEFAULT_QUARANTINE_DIR
+    latest = {}
+    for name in (PASSED_FILENAME, EXCEPTIONS_FILENAME):
+        path = folder / name
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            key = (record.get("accession"), record.get("page"))
+            if key not in latest or record.get("ts", "") >= latest[key].get("ts", ""):
+                latest[key] = record
+    return sorted(latest.values(), key=lambda record: record.get("ts", ""), reverse=True)
+
+
 def record_result(filing, page_number, problems, quarantine_dir=None):
     """Log one page's outcome to <quarantine_dir>/exceptions.jsonl or passed.jsonl."""
     folder = Path(quarantine_dir) if quarantine_dir is not None else DEFAULT_QUARANTINE_DIR

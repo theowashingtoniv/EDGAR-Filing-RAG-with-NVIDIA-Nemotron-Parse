@@ -17,7 +17,8 @@ from src import ledger
 from src.validate import validate_page, record_result
 from src.vectors import cosine
 
-DATA = Path("data")
+# Cache, index, quarantine logs and ledger. Override with EDGAR_DATA_DIR (e.g. a Docker volume).
+DATA = Path(os.environ.get("EDGAR_DATA_DIR", "").strip() or "data")
 SEC_INTERVAL = 0.2
 _last_sec_request = 0.0
 TOKEN_PATTERN = re.compile(r"<(?:x|y)_\d+>|<class_[^>]+>")
@@ -313,6 +314,25 @@ def format_answer(result):
 def answer(db, question, top_k):
     """CLI-facing answer text without the feedback ledger."""
     return format_answer(answer_structured(db, question, top_k))
+
+
+def index_summary(db):
+    """One entry per indexed filing: its labels, indexed rendered pages, and chunk count."""
+    filings_by_accession = {}
+    for accession, page, metadata in db.execute("SELECT accession, page, metadata FROM chunks ORDER BY accession, page, part"):
+        if accession not in filings_by_accession:
+            filings_by_accession[accession] = {**json.loads(metadata), "pages": [], "chunks": 0}
+        entry = filings_by_accession[accession]
+        entry["chunks"] += 1
+        if page not in entry["pages"]:
+            entry["pages"].append(page)
+    return list(filings_by_accession.values())
+
+
+def page_image(metadata, page):
+    """Path to the cached PNG of a rendered page, or None if it is not on disk."""
+    path = DATA / metadata["cik"] / metadata["accession"] / f"page-{int(page)}.png"
+    return path if path.is_file() else None
 
 
 def connect_ledger():
