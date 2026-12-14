@@ -50,16 +50,31 @@ class PrototypeTests(unittest.TestCase):
 
     def test_retrieval_citations_and_missing_context(self):
         self.assertIn("don't know", rag.answer(self.db, "Question?", 5))
+        empty = rag.answer_structured(self.db, "Question?", 5)
+        self.assertEqual((empty["status"], empty["matches"], empty["raw_answer"]), ("no_context", [], None))
         with patch.object(rag, "embed", return_value=[1.0, 0.0]):
             rag.index_page(self.db, self.metadata, 3, "Revenue was 42.")
             response = {"choices": [{"message": {"content": "Revenue was 42. [1]"}}]}
             with patch.object(rag, "api_post", return_value=response):
                 result = rag.answer(self.db, "Revenue?", 5)
+                structured = rag.answer_structured(self.db, "Revenue?", 5)
             self.assertIn("rendered page 3", result)
             self.assertIn(self.metadata["url"], result)
+            self.assertEqual(result, structured["answer"] + "\n\nSources:\n" + "\n".join(structured["sources"]))
+            self.assertEqual(structured["status"], "answered")
+            self.assertEqual(structured["refs"], [1])
+            self.assertEqual(structured["model"], "chat")
+            match = structured["matches"][0]
+            self.assertEqual((match["accession"], match["page"], match["part"], match["text"]),
+                             (self.metadata["accession"], 3, 0, "Revenue was 42."))
+            self.assertAlmostEqual(match["score"], 1.0)
+            self.assertEqual(match["metadata"], self.metadata)
             response["choices"][0]["message"]["content"] = "Revenue was 42. [2]"
             with patch.object(rag, "api_post", return_value=response):
                 self.assertIn("don't know", rag.answer(self.db, "Revenue?", 5))
+                invalid = rag.answer_structured(self.db, "Revenue?", 5)
+            self.assertEqual((invalid["status"], invalid["refs"], invalid["sources"]), ("invalid_citations", [], []))
+            self.assertEqual(invalid["raw_answer"], "Revenue was 42. [2]")
         with patch.dict(os.environ, {"EMBEDDING_MODEL": "other"}):
             with self.assertRaisesRegex(ValueError, "different embedding model"):
                 rag.retrieve(self.db, "Revenue?", 5)
@@ -72,9 +87,12 @@ class PrototypeTests(unittest.TestCase):
             with patch.object(rag.requests, "post", return_value=response) as post:
                 self.assertEqual(rag.parse_image(image), {"content": "table"})
                 self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer " + "example")
-            response.json = lambda: {"content": "partial", "finish_reason": "length"}
-            with patch.object(rag.requests, "post", return_value=response), self.assertRaisesRegex(ValueError, "truncated"):
-                rag.parse_image(image)
+            # parse_image() returns a truncated result as-is; validate_page() is what rejects it.
+            truncated = {"content": "partial", "finish_reason": "length"}
+            response.json = lambda: truncated
+            with patch.object(rag.requests, "post", return_value=response):
+                self.assertEqual(rag.parse_image(image), truncated)
+            self.assertIn("truncated parse output", rag.validate_page(self.metadata, 1, truncated))
 
     def test_index_rejects_empty_and_dimension_mismatch(self):
         with self.assertRaisesRegex(ValueError, "No extracted text"):
@@ -103,6 +121,23 @@ class PrototypeTests(unittest.TestCase):
         self.assertTrue((directory / "page-1.png").exists())
         self.assertTrue((directory / "page-1.json").exists())
         self.assertEqual(self.db.execute("SELECT text FROM chunks").fetchone()[0], "Revenue was 42.")
+        quarantine = Path(self.tmp.name) / "quarantine"
+        self.assertEqual(len((quarantine / "passed.jsonl").read_text(encoding="utf-8").splitlines()), 2)
+
+        # A truncated parse is quarantined and NOT cached, so the next run parses it again.
+        truncated = {**self.metadata, "accession": "0000320193-25-000002"}
+        args.pages = "1"
+        with patch.object(rag, "filings", return_value=[truncated]), \
+             patch.object(rag, "sec_get", return_value=SimpleNamespace(content=pdf)), \
+             patch.object(rag, "parse_image", return_value={"content": "partial", "finish_reason": "length"}) as parse, \
+             patch.object(rag, "embed", return_value=[1.0, 0.0]):
+            rag.ingest(args)
+            rag.ingest(args)
+        self.assertEqual(parse.call_count, 2)
+        self.assertFalse((Path(self.tmp.name) / truncated["cik"] / truncated["accession"] / "page-1.json").exists())
+        self.assertIn("truncated parse output", (quarantine / "exceptions.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM chunks WHERE accession = ?",
+                                         (truncated["accession"],)).fetchone()[0], 0)
 
 
 if __name__ == "__main__":
