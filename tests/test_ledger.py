@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +43,25 @@ class LedgerTests(unittest.TestCase):
             ledger.add_feedback(self.db, 999, "approved")
         # A question that was never embedded (empty index) can still be logged.
         ledger.log_interaction(self.db, make_result("Empty?", None, status="no_context", answer="I don't know"))
+
+    def test_older_ledger_gains_calculation_column(self):
+        path = Path(self.tmp.name) / "old.sqlite3"
+        old = sqlite3.connect(path)
+        old.execute("""CREATE TABLE interactions (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+            question TEXT NOT NULL, status TEXT NOT NULL, answer TEXT NOT NULL, raw_answer TEXT, refs TEXT NOT NULL,
+            sources TEXT NOT NULL, retrieved TEXT NOT NULL, question_vector TEXT, chat_model TEXT,
+            embedding_model TEXT NOT NULL, embedding_endpoint TEXT NOT NULL, example_ids TEXT NOT NULL)""")
+        old.execute("""INSERT INTO interactions (ts, question, status, answer, refs, sources, retrieved,
+            embedding_model, embedding_endpoint, example_ids) VALUES ('t', 'Old?', 'answered', 'A', '[]', '[]', '[]', 'e', 'u', '[]')""")
+        old.commit()
+        old.close()
+        with closing(ledger.connect(path)) as db:
+            self.assertIsNone(ledger.get_interaction(db, 1)["calculation"])
+            result = make_result("New?", [1.0, 0.0])
+            result["calculation"] = {"verified": True, "display": "25%"}
+            new_id = ledger.log_interaction(db, result)
+            self.assertEqual(ledger.get_interaction(db, new_id)["calculation"]["display"], "25%")
+            self.assertEqual([row["kind"] for row in ledger.recent_interactions(db)], ["calculation", "answer"])
 
     def test_approved_examples_selection(self):
         def logged(question, vector, *verdicts, **kwargs):

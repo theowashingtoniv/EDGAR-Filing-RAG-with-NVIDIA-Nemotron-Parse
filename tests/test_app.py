@@ -1,6 +1,8 @@
 from contextlib import closing
 import importlib.util
+import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,7 +15,12 @@ from src.validate import record_result
 HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
 ENV = {"MODEL_BASE_URL": "http://localhost:8000/v1", "EMBEDDING_MODEL": "embedding", "CHAT_MODEL": "chat"}
-ANSWER = "Revenue was $42 million and costs were $10 million. [1]"
+PAGE_TEXT = "<x_0.01>Revenue was $42 million and net income was $10.5 million.<x_0.99>"
+CALCULATION = {"operation": "percent_of", "label": "Net margin", "stated_result": 25, "inputs": [
+    {"role": "part", "name": "Net income", "value": 10.5, "scale": "million", "unit": "USD",
+     "quote": "net income was $10.5 million", "ref": 1},
+    {"role": "whole", "name": "Revenue", "value": 42, "scale": "million", "unit": "USD",
+     "quote": "Revenue was $42 million", "ref": 1}]}
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "streamlit is not installed")
@@ -24,17 +31,18 @@ class AppTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.data = Path(self.tmp.name)
+        self.answer_text = "Revenue was $42 million <b>bold</b>. [1]"
+        self.calculation = CALCULATION
         for patcher in (patch.object(rag, "DATA", self.data), patch.dict(os.environ, ENV),
-                        patch.object(rag, "embed", return_value=[1.0, 0.0])):
+                        patch.object(rag, "embed", return_value=[1.0, 0.0]),
+                        patch.object(rag, "api_post", side_effect=self.chat)):
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.chat = patch.object(rag, "api_post", return_value={"choices": [{"message": {"content": ANSWER}}]})
-        self.chat.start()
-        self.addCleanup(self.chat.stop)
         self.metadata = {"cik": "0000320193", "form": "10-K", "date": "2025-10-31",
                          "accession": "0000320193-25-000001", "url": "https://www.sec.gov/example"}
-        with closing(rag.connect()) as db:
-            rag.index_page(db, self.metadata, 3, "Revenue was 42 million.")
+        # Keep the layout tags in the stored chunk, like an index built before the tag pattern was fixed.
+        with closing(rag.connect()) as db, patch.object(rag, "TOKEN_PATTERN", re.compile(r"(?!)")):
+            rag.index_page(db, self.metadata, 3, PAGE_TEXT)
         page_dir = self.data / self.metadata["cik"] / self.metadata["accession"]
         page_dir.mkdir(parents=True)
         document = pymupdf.open()
@@ -42,6 +50,13 @@ class AppTests(unittest.TestCase):
         document.close()
         record_result(self.metadata, 3, [], quarantine_dir=self.data / "quarantine")
         record_result(self.metadata, 4, ["empty content"], quarantine_dir=self.data / "quarantine")
+
+    def chat(self, path, payload):
+        if payload["messages"][0]["content"] == rag.CALC_SYSTEM_PROMPT:
+            content = "Here you go:\n```json\n" + json.dumps(self.calculation) + "\n```"
+        else:
+            content = self.answer_text
+        return {"choices": [{"message": {"content": content}}]}
 
     def app(self):
         from streamlit.testing.v1 import AppTest
@@ -51,40 +66,79 @@ class AppTests(unittest.TestCase):
         self.assertFalse(at.exception, at.exception)
         return at
 
-    @staticmethod
-    def click(container, label):
-        next(button for button in container.button if button.label == label).click()
-
-    def test_ask_review_and_history(self):
-        at = self.app()
-        ask, history, _ = at.tabs
-        ask.text_area[0].input("Revenue?")
-        self.click(ask, "Ask")
+    def run_question(self, at, question, mode):
+        at.radio(key="mode").set_value(mode)
+        at.text_area(key="question").input(question)
+        next(button for button in at.tabs[0].button if button.label == "Run").click()
         at.run()
         self.assertFalse(at.exception, at.exception)
-        markdown = " ".join(element.value for element in at.tabs[0].markdown)
-        self.assertIn(r"Revenue was \$42 million and costs were \$10 million. [1]", markdown)
-        self.assertIn("rendered page 3: https://www.sec.gov/example", markdown)
+
+    @staticmethod
+    def html(container):
+        return "".join(element.value for element in container.get("html"))
+
+    def feedback(self, interaction_id=1):
+        with closing(rag.connect_ledger()) as ledger_db:
+            return [(f["verdict"], f["corrected_answer"], f["note"])
+                    for f in ledger.get_interaction(ledger_db, interaction_id)["feedback"]]
+
+    def test_calculation_receipt_and_review_actions(self):
+        at = self.app()
+        self.run_question(at, "What was the net margin?", "Calculate")
+        page = self.html(at.tabs[0])
+        for expected in ("Calculation receipt", '<span class="chip ok">Verified</span>', '<span class="v ok">25%</span>',
+                         "Formula &amp; substitution</span>", "Audit steps &amp; verification &middot; 15 checks &middot; 15 pass &middot; 0 fail",
+                         '<div class="grid2">', "Net margin\n  = Net income / Revenue \u00d7 100", "\u2502 ----- \u2502 \u00d7 100", "  = 25%</code>",
+                         "&ldquo;net income was $10.5 million&rdquo;", "10.5 million USD", "[1] p.3",
+                         'class="bar-fill" style="width:25.00%"', "Net income = 25% of Revenue",
+                         "The scale cancels out in a division.", "Net income [1] p.3 \u00b7 source checks",
+                         "citation PASS \u00b7 quote PASS \u00b7 value PASS \u00b7 scale PASS",
+                         '<td class="chk pass">PASS</td>'):
+            self.assertIn(expected, page)
         self.assertEqual(len(at.tabs[0].get("image")), 1)
 
-        at.radio(key="verdict-ask-1").set_value("Correct")
-        at.text_area(key="corrected-ask-1").input("Revenue was 42 million dollars. [1]")
-        at.text_input(key="note-ask-1").input("units")
-        self.click(at.tabs[0], "Save review")
+        at.text_input(key="note-ask-1").input("checked against the filing")
+        at.button(key="approve-ask-1").click()
+        at.run()
+        self.assertIn("Saved 'approved' for record #1.", at.success[0].value)
+        self.assertEqual(self.feedback(), [("approved", None, "checked against the filing")])
+
+        at.button(key="edit-ask-1").click()
+        at.run()
+        self.assertEqual(at.text_area(key="corrected-ask-1").value, "Net margin = 25% [1]")
+        at.text_area(key="corrected-ask-1").input("Net margin = 25.0% [1]")
+        next(button for button in at.tabs[0].button if button.label == "Save correction").click()
         at.run()
         self.assertFalse(at.exception, at.exception)
-        self.assertIn("Saved 'corrected' for interaction #1.", at.success[0].value)
-        with closing(rag.connect_ledger()) as ledger_db:
-            feedback = ledger.get_interaction(ledger_db, 1)["feedback"]
-        self.assertEqual([(f["verdict"], f["corrected_answer"], f["note"]) for f in feedback],
-                         [("corrected", "Revenue was 42 million dollars. [1]", "units")])
+        self.assertEqual(self.feedback()[-1], ("corrected", "Net margin = 25.0% [1]", "checked against the filing"))
 
-        # The history tab lists the interaction with its latest review.
-        history_table = at.tabs[1].dataframe[0].value
-        self.assertEqual(list(history_table["Review"]), ["corrected"])
-        at.checkbox(key="history-unreviewed").check()
+        at.button(key="reject-ask-1").click()
         at.run()
-        self.assertIn("Nothing to show yet", at.tabs[1].info[0].value)
+        self.assertEqual(self.feedback()[-1][0], "rejected")
+        history = at.tabs[1].dataframe[0].value
+        self.assertEqual((list(history["Type"]), list(history["Review"])), (["calculation"], ["rejected"]))
+
+    def test_unverified_receipt_and_escaped_answer(self):
+        self.calculation = {**CALCULATION, "inputs": [dict(CALCULATION["inputs"][0], quote="net income was $11 million"),
+                                                      CALCULATION["inputs"][1]]}
+        at = self.app()
+        self.run_question(at, "What was the net margin?", "Calculate")
+        page = self.html(at.tabs[0])
+        self.assertIn('<span class="chip bad">Not verified</span>', page)
+        self.assertIn('<li class="fail"><span class="mk">FAIL</span>', page)
+        self.assertIn('<td class="chk fail">FAIL</td>', page)  # the failing input is flagged in the inputs table
+        self.assertIn("quote FAIL", page)
+        self.assertIn('<span class="v">25%</span>', page)  # computed, but not shown in the accent color
+        with closing(rag.connect_ledger()) as ledger_db:
+            self.assertEqual(ledger.get_interaction(ledger_db, 1)["status"], "unverified")
+
+        self.run_question(at, "Revenue?", "Answer")
+        page = self.html(at.tabs[0])
+        self.assertIn("Answer record", page)
+        self.assertIn('<span class="chip ">Cited</span>', page)
+        self.assertIn("&lt;b&gt;bold&lt;/b&gt;", page)  # model text is escaped, never rendered as HTML
+        self.assertNotIn("<b>bold</b>", page)
+        self.assertIn("rendered page 3: https://www.sec.gov/example", page)
 
     def test_index_tab_and_missing_configuration(self):
         at = self.app()
@@ -93,12 +147,8 @@ class AppTests(unittest.TestCase):
         metrics = {metric.label: metric.value for metric in index.metric}
         self.assertEqual(metrics, {"Pages passing validation": "1", "Pages quarantined": "1"})
         self.assertEqual(index.dataframe[1].value["Problems"][0], "empty content")
-
         with patch.dict(os.environ, {"CHAT_MODEL": ""}):
-            at.tabs[0].text_area[0].input("Revenue?")
-            self.click(at.tabs[0], "Ask")
-            at.run()
-        self.assertFalse(at.exception, at.exception)
+            self.run_question(at, "Revenue?", "Calculate")
         self.assertIn("Set CHAT_MODEL", at.tabs[0].error[0].value)
 
 

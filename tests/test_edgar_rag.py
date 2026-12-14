@@ -1,5 +1,6 @@
 from contextlib import closing, redirect_stderr, redirect_stdout
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import edgar_rag as rag
+from src import ledger
 
 
 ENV = {"MODEL_BASE_URL": "http://localhost:8000/v1", "EMBEDDING_MODEL": "embedding", "CHAT_MODEL": "chat"}
@@ -43,6 +45,8 @@ class PrototypeTests(unittest.TestCase):
 
     def test_chunking_and_transactional_reindex(self):
         self.assertEqual(rag.chunks("<x_1><y_2><class_text>Revenue\n| Year | Total |"), ["Revenue\n| Year | Total |"])
+        # Nemotron Parse emits decimal coordinates; those tags must be stripped too.
+        self.assertEqual(rag.chunks("<x_0.0098><y_0.0023>Table of Contents<x_0.125><y_0.0125>"), ["Table of Contents"])
         with patch.object(rag, "embed", return_value=[1.0, 0.0]):
             rag.index_page(self.db, self.metadata, 3, "Revenue was 42.")
         with patch.object(rag, "embed", side_effect=ValueError("failed")):
@@ -120,6 +124,46 @@ class PrototypeTests(unittest.TestCase):
             rows = ledger_db.execute("SELECT id, example_ids FROM interactions ORDER BY id").fetchall()
         self.assertEqual(rows, [(1, "[]"), (2, "[1]"), (3, "[]")])
         self.assertTrue((Path(self.tmp.name) / "ledger.sqlite3").exists())
+
+    def test_calculate_structured_and_cli(self):
+        plan = {"operation": "percent_of", "label": "Net margin", "inputs": [
+            {"role": "part", "name": "Net income", "value": 10.5, "scale": "million", "unit": "USD",
+             "quote": "net income was $10.5 million", "ref": 1},
+            {"role": "whole", "name": "Revenue", "value": 42, "scale": "million", "unit": "USD",
+             "quote": "Revenue was $42 million", "ref": 1}]}
+        replies = []
+
+        def chat(path, payload):
+            replies.append(payload)
+            return {"choices": [{"message": {"content": "Sure.\n```json\n" + json.dumps(plan) + "\n```"}}]}
+
+        self.assertEqual(rag.calculate_structured(self.db, "Margin?", 5)["status"], "no_context")
+        with patch.object(rag, "embed", return_value=[1.0, 0.0]), patch.object(rag, "api_post", side_effect=chat):
+            rag.index_page(self.db, self.metadata, 3, "Revenue was $42 million and net income was $10.5 million.")
+            result = rag.calculate_structured(self.db, "Margin?", 5)
+            self.assertEqual(replies[0]["messages"][0]["content"], rag.CALC_SYSTEM_PROMPT)
+            self.assertIn('"percent_change": growth or decline', replies[0]["messages"][1]["content"])
+            self.assertEqual((result["status"], result["answer"], result["refs"]), ("answered", "Net margin = 25% [1]", [1]))
+            self.assertIn("rendered page 3", result["sources"][0])
+            self.assertTrue(result["calculation"]["verified"])
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(rag.main(["ask", "Margin?", "--calculate"]), 0)
+            self.assertIn("CALCULATION RECEIPT [VERIFIED]", out.getvalue())
+            self.assertIn("Interaction #1 logged", out.getvalue())
+            with closing(rag.connect_ledger()) as ledger_db:
+                stored = ledger.get_interaction(ledger_db, 1)
+            self.assertEqual((stored["status"], stored["calculation"]["display"]), ("answered", "25%"))
+
+            plan = {"operation": None, "reason": "No figures for 2024."}
+            self.assertEqual(rag.calculate_structured(self.db, "2024?", 5)["answer"], "No calculation: No figures for 2024.")
+            with patch.object(rag, "api_post", return_value={"choices": [{"message": {"content": "not json"}}]}):
+                broken = rag.calculate_structured(self.db, "Margin?", 5)
+            self.assertEqual(broken["status"], "unverified")
+        self.assertEqual(rag.parse_json_object('x {"a": 1} y {"b": 2}'), {"a": 1})
+        self.assertIsNone(rag.parse_json_object("[1, 2]"))
+        self.assertIsNone(rag.parse_json_object("{broken"))
 
     def test_parse_request_and_cache(self):
         image = Path(self.tmp.name) / "page.png"

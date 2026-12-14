@@ -3,8 +3,8 @@ import json
 from pathlib import Path
 import re
 
-# Parser layout tags like <x_1>, <y_2>, <class_text>. Same pattern as TOKEN_PATTERN in edgar_rag.py.
-TAG_PATTERN = re.compile(r"<(?:x|y)_\d+>|<class_[^>]+>")
+# Parser layout tags like <x_1>, <x_0.0098>, <y_2>, <class_text>. Same pattern as TOKEN_PATTERN in edgar_rag.py.
+TAG_PATTERN = re.compile(r"<(?:x|y)_\d+(?:\.\d+)?>|<class_[^>]+>")
 
 REQUIRED_FIELDS = ["cik", "form", "date", "accession"]
 

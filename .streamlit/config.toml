@@ -1,0 +1,35 @@
+# "Dark Terminal Audit" theme: charcoal surfaces, thin borders, square corners, neutral text,
+# one muted sage accent (primary buttons, active tab, sliders, success notices).
+[theme]
+base = "dark"
+primaryColor = "#5e7b62"
+backgroundColor = "#16181b"
+secondaryBackgroundColor = "#1e2125"
+textColor = "#d6d9dd"
+linkColor = "#c3c8ce"
+borderColor = "#30353b"
+dataframeBorderColor = "#2a2e33"
+dataframeHeaderBackgroundColor = "#1e2125"
+dataframeHeaderTextColor = "#8b929a"
+codeFont = "monospace"
+codeBackgroundColor = "#1c1f23"
+codeTextColor = "#e3e6ea"
+baseRadius = "2px"
+showWidgetBorder = true
+showSidebarBorder = true
+# Alerts stay quiet: success uses the sage accent; info is neutral gray; warnings and errors are muted.
+greenColor = "#9db79f"
+greenBackgroundColor = "#1d2620"
+greenTextColor = "#b9cdbb"
+blueColor = "#9aa3ad"
+blueBackgroundColor = "#1f2328"
+blueTextColor = "#c3c8ce"
+yellowColor = "#b9ae8c"
+yellowBackgroundColor = "#25231d"
+yellowTextColor = "#d3cbb0"
+redColor = "#b48a83"
+redBackgroundColor = "#271f1e"
+redTextColor = "#d2b3ad"
+
+[browser]
+gatherUsageStats = false
