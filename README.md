@@ -1,74 +1,65 @@
-# EDGAR Filing RAG with NVIDIA Nemotron Parse
+# EDGAR Filing Audit
 
-Ask a question about an SEC 10-K and get an answer that **cites the page it came from** and
-**re-checks its arithmetic in Python**. Reviewer feedback (yours, or Claude's) is stored and used to
-train a small model that decides which excerpts reach the LLM. Every change to that model is
-scored on held-out questions before it ships.
+Ask a question about an SEC 10-K. Get an answer that **cites the exact page**, with **any arithmetic
+redone in Python** and every figure traced back to the filing.
 
-Not financial advice: always check the original filing.
+![Calculation receipt for "What was Seagate's operating margin in fiscal 2026?"](assets/receipt.png)
+
+<sub>The receipt for a real question. The math is redone in Python (4,094 ÷ 12,195 = 33.57%) and each input
+is traced to page 50 of the filing. It still says *needs review* because the model quoted "$4,094M" where the
+filing prints "4,094", and quotes must match word for word.</sub>
+
+## What it does
+
+- **Cited answers.** The LLM answers only from retrieved excerpts and must cite them; answers with missing
+  or invalid citations are rejected. The cited page is shown beside the answer.
+- **Checked math.** Margins, growth, ratios and totals are recomputed in code from cited figures, with a
+  receipt listing every check.
+- **Learns from review.** You approve, correct or reject answers, and mark each retrieved excerpt Good or
+  Wrong. Everything is kept in a SQLite ledger and used to improve search.
+
+| The cited page, rows highlighted | Marking excerpts (here by Claude as reviewer; a human mark overrides) |
+|---|---|
+| ![Cited filing page](assets/cited-page.png) | ![Excerpt marks](assets/excerpt-marks.png) |
+
+## Result
+
+On 35 test questions about Seagate's and KKR's 10-Ks, "is a page that answers the question in the top 5
+excerpts?":
+
+| | Answer page in top 5 |
+|---|---|
+| Start: 14 hand-picked pages, vector search only | 6 / 35 |
+| **Every page indexed from the PDF's own text + keyword and vector search combined** | **28 / 35** |
+
+## How it works
 
 ```mermaid
 flowchart LR
     A[10-K PDF from EDGAR] --> B[PDF text, every page]
-    A --> C[Nemotron Parse, table pages]
-    C -->|numbers must match PDF text| D[(SQLite index)]
-    B --> D
-    D --> E[Hybrid search: keyword + vector]
-    E --> F[Learned re-ranker]
-    F --> G[LLM answer with page citations]
-    G --> H[Calculation receipt in Python]
-    G --> I[Review in the app: approve, correct, mark excerpts]
-    I -->|feedback ledger| F
+    B --> D[(SQLite index)]
+    D --> E[Keyword + vector search]
+    E --> G[LLM answer with page citations]
+    G --> H[Calculation receipt, Python]
+    G --> I[Review: approve, correct, mark excerpts]
+    I -->|feedback ledger| E
 ```
 
-## Results
+Python, SQLite (FTS5 keyword search), numpy, Streamlit, Docker Compose. Embedding and chat models are
+called through any OpenAI-compatible API (NVIDIA's, in development).
 
-Retrieval is scored as "is a page that answers the question among the top 5 excerpts?" on a 35-question
-test set about Seagate and KKR (`benchmarks/questions.json`). Full history in `docs/improvement-plan.md`.
+## What I tried that didn't help (yet)
 
-**1. Indexing every page and adding keyword search did most of the work.**
+- **NVIDIA Nemotron Parse for tables.** It rebuilds table layout from the page image, but it did not find
+  more answer pages (28/35 either way), and on KKR's dense tables 82 of 115 parsed pages had changed or
+  dropped digits. Every parse is now number-checked against the PDF text and quarantined if they disagree.
+  It's optional (`ingest --pages tables`).
+- **A learned re-ranker trained on reviewer marks.** After six more companies were indexed, it improved a
+  validation set from 47 to 61 of 66, but stayed at 24/35 on the held-out test companies. It learned "prefer
+  tables", which suited the validation questions but didn't transfer. It's optional: delete
+  `data/ranker.json` to turn it off.
 
-| Stage (Seagate + KKR indexed) | Answer page in top 5 |
-|---|---|
-| 14 hand-picked pages, vector search | 6 / 35 |
-| Free PDF text for every page + keyword/vector hybrid search | **28 / 35** |
-| + Nemotron Parse on 139 table pages, number-checked | 28 / 35 (no change) |
-
-Parse did not help retrieval, and on KKR's dense tables 82 of 115 parsed pages had changed or dropped
-digits. The number check caught them and kept the PDF text instead. Parse is optional (`--pages tables`).
-
-**2. A learned re-ranker trained on reviewer feedback did not transfer.** Six more companies were then
-indexed (8 ten-Ks, 1,332 pages), which lowered plain search on the test set to 24/35. A re-ranker was
-trained on 441 labelled excerpts from 60 practice questions, tuned on a validation set of 66 questions
-from the six other companies (answer pages located from their XBRL data), and scored on the test set once.
-
-| | Plain hybrid search | + learned re-ranker |
-|---|---|---|
-| Validation, top 5 (66 questions, used to tune) | 47 | **61** |
-| Test, top 5 (35 questions, held out from tuning) | 24 | 24 |
-| Test, right page ranked first | 12 | **15** |
-
-It learned to prefer financial tables. That suits the validation questions, which all ask for a figure
-from a table, but on new companies it fixed 3 test questions and broke 3. It does rank the right page
-first more often.
-
-**Next:** add prose and risk-factor questions to training, build a fresh test set from new companies
-(this one has now guided several decisions), and score whole answers, not only retrieval.
-
-58 automated tests pass (`python -m unittest discover -s tests`).
-
-## Design choices
-
-- **Parses must agree with the PDF.** The PDF's own text has exact digits but jumbles table
-  columns; Nemotron Parse rebuilds the table but can misread a digit. A parse is kept only if its
-  significant numbers match the PDF text, otherwise it is quarantined and the page uses plain text.
-- **Arithmetic runs in code.** Margins, growth and ratios are recomputed from cited excerpts and shown
-  as a receipt, rather than trusted from the LLM.
-- **Feedback is never lost.** Every question, excerpt, answer and review is logged in a SQLite ledger,
-  tagged by reviewer (`you` or `claude`); a human mark always overrides.
-- **Test set is locked.** Scoring it needs `--final`, and marks on test filings are never used for training.
-- **A model must earn promotion.** A re-trained ranker replaces the current one only if it wins on
-  validation by at least 2 questions.
+---
 
 ## Setup
 

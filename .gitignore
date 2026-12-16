@@ -3,3 +3,14 @@ __pycache__/
 *.py[cod]
 data/
 .env
+
+# Local only: experiments and working notes, not part of the published project
+colab/
+docs/
+scripts/colab_parse*
+scripts/export_colab_data.py
+scripts/compare-planner-models.sh
+scripts/benchmark-agent.sh
+.claude/
+.agents/
+git-and-github-for-beginners.md
