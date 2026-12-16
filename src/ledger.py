@@ -4,6 +4,9 @@ Every question asked is logged as an *interaction* (question, retrieved chunks, 
 A person can then add *feedback*: approve it, reject it, or correct it. Approved and corrected
 answers to similar past questions are fed back into future prompts as reviewed examples.
 
+Feedback can also be finer-grained: each retrieved excerpt can be marked good or wrong for its question,
+and the page where the answer really is can be recorded. Those are labels for improving search ranking.
+
 The ledger is a separate file from the chunk index, so deleting data/index.sqlite3 to rebuild
 the index never deletes feedback.
 """
@@ -47,7 +50,34 @@ CREATE TABLE IF NOT EXISTS feedback (
     CHECK (verdict != 'corrected' OR length(trim(coalesce(corrected_answer, ''))) > 0)
 );
 CREATE INDEX IF NOT EXISTS feedback_interaction ON feedback(interaction_id);
+-- Excerpt-level feedback: was this retrieved excerpt useful for this question? The latest mark per excerpt wins;
+-- 'cleared' takes a mark back. These (question, excerpt, label) rows are training data for ranking.
+CREATE TABLE IF NOT EXISTS excerpt_marks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interaction_id INTEGER NOT NULL REFERENCES interactions(id),
+    ts TEXT NOT NULL,
+    accession TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    part INTEGER NOT NULL,
+    mark TEXT NOT NULL CHECK (mark IN ('good', 'wrong', 'cleared')),
+    reviewer TEXT NOT NULL DEFAULT 'you' CHECK (reviewer IN ('you', 'claude'))
+);
+CREATE INDEX IF NOT EXISTS excerpt_marks_interaction ON excerpt_marks(interaction_id);
+-- Where the answer actually is, when search did not bring that page back (or it is not indexed yet).
+CREATE TABLE IF NOT EXISTS answer_pages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interaction_id INTEGER NOT NULL REFERENCES interactions(id),
+    ts TEXT NOT NULL,
+    accession TEXT NOT NULL CHECK (length(trim(accession)) > 0),
+    page INTEGER NOT NULL CHECK (page > 0),
+    note TEXT,
+    reviewer TEXT NOT NULL DEFAULT 'you' CHECK (reviewer IN ('you', 'claude'))
+);
+CREATE INDEX IF NOT EXISTS answer_pages_interaction ON answer_pages(interaction_id);
 """
+MARKS = ("good", "wrong", "cleared")
+# Who gave excerpt-level feedback: you in the app, or Claude judging excerpts in the review loop (src/review_loop.py).
+REVIEWERS = ("you", "claude")
 
 
 def _now():
@@ -66,6 +96,12 @@ def connect(path):
     if "calculation" not in columns:
         with db:
             db.execute("ALTER TABLE interactions ADD COLUMN calculation TEXT")
+    # Mark tables created before the reviewer column existed: every earlier mark came from the app.
+    for table in ("excerpt_marks", "answer_pages"):
+        if "reviewer" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            with db:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN reviewer TEXT NOT NULL DEFAULT 'you' "
+                           "CHECK (reviewer IN ('you', 'claude'))")
     return db
 
 
@@ -107,20 +143,81 @@ def add_feedback(db, interaction_id, verdict, corrected_answer=None, note=None):
     return cursor.lastrowid
 
 
+def _require_interaction(db, interaction_id):
+    row = db.execute("SELECT retrieved FROM interactions WHERE id = ?", (interaction_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"No interaction with id {interaction_id}")
+    return json.loads(row[0])
+
+
+def _check_reviewer(reviewer):
+    if reviewer not in REVIEWERS:
+        raise ValueError(f"Reviewer must be one of {', '.join(REVIEWERS)}")
+
+
+def mark_excerpt(db, interaction_id, accession, page, part, mark, reviewer="you"):
+    """Mark one retrieved excerpt of an interaction 'good' or 'wrong' for its question ('cleared' takes it back).
+
+    Only excerpts that were retrieved for that interaction can be marked, so every mark is a judgment
+    on something the reviewer actually saw.
+    """
+    if mark not in MARKS:
+        raise ValueError(f"Mark must be one of {', '.join(MARKS)}")
+    _check_reviewer(reviewer)
+    retrieved = _require_interaction(db, interaction_id)
+    if not any((c["accession"], c["page"], c["part"]) == (accession, page, part) for c in retrieved):
+        raise ValueError(f"Excerpt {accession} page {page} part {part} was not retrieved for interaction {interaction_id}")
+    with db:
+        cursor = db.execute("""INSERT INTO excerpt_marks (interaction_id, ts, accession, page, part, mark, reviewer)
+                               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                            (interaction_id, _now(), accession, page, part, mark, reviewer))
+    return cursor.lastrowid
+
+
+def excerpt_marks(db, interaction_id):
+    """{(accession, page, part): {"mark": 'good' | 'wrong', "reviewer": 'you' | 'claude'}} from the latest mark
+    per excerpt; cleared marks are left out. A later mark by either reviewer replaces an earlier one."""
+    rows = db.execute("""SELECT accession, page, part, mark, reviewer FROM excerpt_marks
+                         WHERE id IN (SELECT MAX(id) FROM excerpt_marks WHERE interaction_id = ?
+                                      GROUP BY accession, page, part)""", (interaction_id,)).fetchall()
+    return {(accession, page, part): {"mark": mark, "reviewer": reviewer}
+            for accession, page, part, mark, reviewer in rows if mark != "cleared"}
+
+
+def add_answer_page(db, interaction_id, accession, page, note=None, reviewer="you"):
+    """Record the filing page where the answer actually is (e.g. a page search missed). Returns the id."""
+    accession = (accession or "").strip()
+    if not accession:
+        raise ValueError("Choose the filing the answer is in")
+    if not isinstance(page, int) or page < 1:
+        raise ValueError("The page number must be 1 or more")
+    _check_reviewer(reviewer)
+    _require_interaction(db, interaction_id)
+    with db:
+        cursor = db.execute("""INSERT INTO answer_pages (interaction_id, ts, accession, page, note, reviewer)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            (interaction_id, _now(), accession, page, (note or "").strip() or None, reviewer))
+    return cursor.lastrowid
+
+
 LATEST_VERDICT = "(SELECT verdict FROM feedback WHERE interaction_id = i.id ORDER BY id DESC LIMIT 1)"
 JSON_FIELDS = ("refs", "sources", "retrieved", "example_ids")
 
 
 def recent_interactions(db, limit=50):
-    """Newest interactions first, each with its latest verdict (None if not yet reviewed) and its calculation
-    check: "verified", "needs review", "none" (checked, nothing to calculate) or None (no check ran)."""
+    """Newest interactions first, each with its latest verdict (None if not yet reviewed), its calculation
+    check: "verified", "needs review", "none" (checked, nothing to calculate) or None (no check ran), and
+    "marked": how many of its excerpts currently carry a good or wrong mark."""
     rows = db.execute(f"""SELECT i.id, i.ts, i.question, i.status, {LATEST_VERDICT},
                                  CASE WHEN i.calculation IS NULL THEN NULL
                                       WHEN json_extract(i.calculation, '$.operation') IS NULL THEN 'none'
                                       WHEN json_extract(i.calculation, '$.verified') THEN 'verified'
-                                      ELSE 'needs review' END
+                                      ELSE 'needs review' END,
+                                 (SELECT COUNT(*) FROM excerpt_marks m WHERE m.mark != 'cleared' AND m.id IN
+                                     (SELECT MAX(id) FROM excerpt_marks WHERE interaction_id = i.id
+                                      GROUP BY accession, page, part))
                           FROM interactions i ORDER BY i.id DESC LIMIT ?""", (limit,)).fetchall()
-    return [dict(zip(("id", "ts", "question", "status", "verdict", "check"), row)) for row in rows]
+    return [dict(zip(("id", "ts", "question", "status", "verdict", "check", "marked"), row)) for row in rows]
 
 
 def get_interaction(db, interaction_id):
@@ -139,6 +236,11 @@ def get_interaction(db, interaction_id):
         dict(zip(("id", "ts", "verdict", "corrected_answer", "note"), feedback))
         for feedback in db.execute("""SELECT id, ts, verdict, corrected_answer, note FROM feedback
                                       WHERE interaction_id = ? ORDER BY id""", (interaction_id,))]
+    interaction["marks"] = excerpt_marks(db, interaction_id)
+    interaction["answer_pages"] = [
+        dict(zip(("id", "ts", "accession", "page", "note", "reviewer"), row))
+        for row in db.execute("""SELECT id, ts, accession, page, note, reviewer FROM answer_pages
+                                 WHERE interaction_id = ? ORDER BY id""", (interaction_id,))]
     return interaction
 
 

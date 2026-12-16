@@ -10,6 +10,7 @@ CLI (python edgar_rag.py ingest ...): it is slow and pages are chosen by hand.
 
 from contextlib import closing
 import html
+import json
 import sqlite3
 
 import requests
@@ -138,7 +139,8 @@ def answer_chip(interaction):
     label, tone = {"answered": ("Cited", ""), "invalid_citations": ("Citation check failed", "bad"),
                    "no_context": ("No context", "muted"),
                    # statuses of records from the former separate Calculate mode
-                   "unverified": ("Not verified", "bad"), "not_calculable": ("No calculation", "muted")}.get(
+                   "unverified": ("Not verified", "bad"), "not_calculable": ("No calculation", "muted"),
+                   "search_only": ("Search only", "muted")}.get(
         interaction["status"], (interaction["status"], ""))
     return f'<span class="chip {tone}">{esc(label)}</span>'
 
@@ -380,6 +382,9 @@ def render_interaction(interaction_id, key):
         st.warning(f"Record #{interaction_id} was not found in the ledger.")
         return
     prefix = f"{key}-{interaction['id']}"
+    if interaction["retrieved"] and rag.weak_match(interaction["retrieved"]):
+        st.warning("Weak match: even the closest excerpts fit this question poorly, so the answer may not be "
+                   "in the index. Check the filing, or index more pages.")
     st.html(record_html(interaction))
     if interaction["example_ids"]:
         st.caption("Reviewed examples used in the prompt: " + ", ".join(f"#{i}" for i in interaction["example_ids"]))
@@ -388,12 +393,88 @@ def render_interaction(interaction_id, key):
         render_evidence(interaction, prefix)
     with actions:
         render_actions(interaction, prefix)
-    if interaction["retrieved"]:
-        with st.expander(f"All {len(interaction['retrieved'])} retrieved excerpts"):
-            for number, chunk in enumerate(interaction["retrieved"], 1):
-                st.caption(f"[{number}] {chunk['metadata']['form']} {chunk['accession']} · rendered page {chunk['page']}"
-                           f" · part {chunk['part']} · similarity {chunk['score']:.3f}")
-                st.code(rag.excerpt_text(chunk), language=None, wrap_lines=True)
+    render_excerpt_marks(interaction, prefix)
+
+
+# ----------------------------------------------------------------------------- excerpt-level feedback
+
+MARK_LABELS = {"good": "Good", "wrong": "Wrong"}
+
+
+def save_mark(interaction_id, chunk, key):
+    """on_change for an excerpt's Good / Wrong control; deselecting clears the mark."""
+    mark = {label: mark for mark, label in MARK_LABELS.items()}.get(st.session_state.get(key), "cleared")
+    try:
+        with closing(rag.connect_ledger()) as ledger_db:
+            ledger.mark_excerpt(ledger_db, interaction_id, chunk["accession"], chunk["page"], chunk["part"], mark)
+    except ERRORS as exc:
+        st.error(f"Error: {exc}")
+
+
+def filing_labels(interaction):
+    """{accession: label} for the filings this question retrieved from, then every other indexed filing."""
+    labels = {}
+    entries = [(chunk["accession"], chunk["metadata"]) for chunk in interaction["retrieved"]]
+    try:
+        with closing(rag.connect()) as db:
+            entries += [(accession, json.loads(metadata)) for accession, metadata in
+                        db.execute("SELECT accession, metadata FROM chunks GROUP BY accession ORDER BY accession")]
+    except ERRORS:
+        pass  # the retrieved filings are still offered
+    for accession, metadata in entries:
+        labels.setdefault(accession, f"{metadata.get('form', '?')} filed {metadata.get('date', '?')} · "
+                                     f"CIK {metadata.get('cik', '?')} · {accession}")
+    return labels
+
+
+def render_excerpt_marks(interaction, prefix):
+    retrieved = interaction["retrieved"]
+    if not retrieved:
+        return
+    marks = interaction["marks"]
+    # A fixed label and expanded state: changing either would make Streamlit redraw (and collapse) it on every mark.
+    with st.expander(f"Mark the {len(retrieved)} retrieved excerpts", expanded=True):
+        st.caption(f"Good: this excerpt helps answer the question. Wrong: it does not. {len(marks)} of "
+                   f"{len(retrieved)} marked. Marks save as you click and are used to improve search ranking.")
+        for number, chunk in enumerate(retrieved, 1):
+            key = f"mark-{prefix}-{number}"
+            # Show the ledger's latest mark (the same record can be open in two tabs).
+            current = marks.get((chunk["accession"], chunk["page"], chunk["part"])) or {}
+            st.session_state[key] = MARK_LABELS.get(current.get("mark"))
+            by_claude = " · marked by Claude (click to override)" if current.get("reviewer") == "claude" else ""
+            label_col, mark_col = st.columns([3, 2], vertical_alignment="center")
+            label_col.caption(f"[{number}] {chunk['metadata']['form']} {chunk['accession']} · rendered page {chunk['page']}"
+                              f" · part {chunk['part']} · similarity {chunk['score']:.3f}{by_claude}")
+            mark_col.segmented_control(f"Mark excerpt {number}", list(MARK_LABELS.values()), key=key,
+                                       label_visibility="collapsed", on_change=save_mark,
+                                       args=(interaction["id"], chunk, key))
+            st.code(rag.excerpt_text(chunk), language=None, wrap_lines=True)
+
+        st.html('<span class="k">Answer is on a page not shown here?</span>')
+        for item in interaction["answer_pages"]:
+            st.html(f'<div class="rv">{esc(when(item["ts"]))} &middot; {esc(item["accession"])} rendered page '
+                    f'{esc(item["page"])}' + (f' &middot; {esc(item["note"])}' if item["note"] else "")
+                    + (" &middot; by Claude" if item["reviewer"] == "claude" else "") + "</div>")
+        labels = filing_labels(interaction)
+        with st.form(f"answer-page-{prefix}", clear_on_submit=True):
+            filing_col, page_col = st.columns([3, 1])
+            accession = filing_col.selectbox("Filing", list(labels), format_func=labels.get, key=f"ap-filing-{prefix}")
+            page = page_col.number_input("Rendered page", min_value=1, step=1, value=None, key=f"ap-page-{prefix}",
+                                         help="The page number in the page preview (the PDF page), not the printed one.")
+            note = st.text_input("Note (optional)", key=f"ap-note-{prefix}", placeholder="e.g. revenue by region table")
+            submitted = st.form_submit_button("Save answer page")
+        if submitted:
+            if page is None:
+                st.warning("Enter the page number first.")
+                return
+            try:
+                with closing(rag.connect_ledger()) as ledger_db:
+                    ledger.add_answer_page(ledger_db, interaction["id"], accession, int(page), note)
+            except ERRORS as exc:
+                st.error(f"Error: {exc}")
+                return
+            flash(f"Saved answer page {int(page)} for record #{interaction['id']}.")
+            st.rerun()
 
 
 # ----------------------------------------------------------------------------- tabs
@@ -431,7 +512,8 @@ def history_tab():
         st.info("Nothing to show yet. Questions asked here or with `python edgar_rag.py ask` appear in this list.")
         return
     st.dataframe([{"ID": row["id"], "Asked (UTC)": when(row["ts"]), "Question": row["question"],
-                   "Answer": row["status"], "Calculation": row["check"] or "", "Review": row["verdict"] or "not reviewed"} for row in rows],
+                   "Answer": row["status"], "Calculation": row["check"] or "", "Review": row["verdict"] or "not reviewed",
+                   "Excerpts marked": row["marked"]} for row in rows],
                  hide_index=True)
     questions = {row["id"]: row["question"] for row in rows}
     selected = st.selectbox("Open a record to review", list(questions), key="history-pick",

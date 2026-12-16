@@ -164,6 +164,37 @@ class AppTests(unittest.TestCase):
         self.assertNotIn("Needs review", page)
         self.assertEqual(list(at.tabs[1].dataframe[0].value["Calculation"]), ["none"])
 
+    def test_mark_excerpts_and_answer_page(self):
+        at = self.app()
+        self.run_question(at, "Revenue?")
+        excerpt = ("0000320193-25-000001", 3, 0)
+        control = at.segmented_control(key="mark-ask-1-1")
+        self.assertIsNone(control.value)
+        control.set_value("Good").run()
+        self.assertFalse(at.exception, at.exception)
+        with closing(rag.connect_ledger()) as ledger_db:
+            self.assertEqual(ledger.excerpt_marks(ledger_db, 1), {excerpt: {"mark": "good", "reviewer": "you"}})
+        # The same record open in the history tab shows the saved mark.
+        self.assertEqual(at.segmented_control(key="mark-history-1-1").value, "Good")
+        self.assertEqual(list(at.tabs[1].dataframe[0].value["Excerpts marked"]), [1])
+        at.segmented_control(key="mark-ask-1-1").set_value(None).run()  # deselecting clears the mark
+        with closing(rag.connect_ledger()) as ledger_db:
+            self.assertEqual(ledger.excerpt_marks(ledger_db, 1), {})
+
+        form_button = next(b for b in at.tabs[0].button if b.label == "Save answer page")
+        form_button.click().run()
+        self.assertIn("Enter the page number first.", at.warning[-1].value)
+        self.assertEqual(at.selectbox(key="ap-filing-ask-1").value, excerpt[0])
+        at.number_input(key="ap-page-ask-1").set_value(78)
+        at.text_input(key="ap-note-ask-1").input("Note 15")
+        next(b for b in at.tabs[0].button if b.label == "Save answer page").click().run()
+        self.assertFalse(at.exception, at.exception)
+        self.assertIn("Saved answer page 78 for record #1.", at.success[0].value)
+        with closing(rag.connect_ledger()) as ledger_db:
+            pages = ledger.get_interaction(ledger_db, 1)["answer_pages"]
+        self.assertEqual([(p["accession"], p["page"], p["note"]) for p in pages], [(excerpt[0], 78, "Note 15")])
+        self.assertIn("rendered page 78 &middot; Note 15", self.html(at.tabs[0]))
+
     def test_index_tab_and_missing_configuration(self):
         at = self.app()
         index = at.tabs[2]

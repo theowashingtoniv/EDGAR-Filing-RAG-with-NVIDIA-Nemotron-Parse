@@ -1,0 +1,75 @@
+# TRAINING questions for the review loop (src/review_loop.py): judged excerpt by excerpt, then used to train
+# the re-ranker. Only the six validation companies; never Seagate or KKR (the test set). None of these repeats
+# a question in benchmarks/validation.json or benchmarks/questions.json.
+
+# Apple 10-K FY2026
+How much of Apple's net sales came from Services versus iPhone?
+What was Apple's gross margin percentage for Products versus Services?
+How did Apple's net sales split across the Americas, Europe, Greater China, Japan and Rest of Asia Pacific?
+What does Apple say about relying on outsourcing partners in Asia for manufacturing?
+How many full-time employees did Apple have?
+How did Apple's selling, general and administrative expense change?
+What does Apple disclose about its unrecognized tax benefits?
+How much commercial paper did Apple have outstanding?
+What legal or regulatory risks does Apple describe around the App Store?
+How much did Apple pay for property, plant and equipment?
+
+# Caterpillar 10-K FY2025
+What are Caterpillar's reportable segments, and which had the highest segment profit?
+How large is Caterpillar's order backlog?
+How much revenue did Caterpillar's Financial Products segment bring in?
+How did Caterpillar's sales split between North America, Latin America, EAME and Asia/Pacific?
+What restructuring costs did Caterpillar record?
+How much did price realization contribute to Caterpillar's change in sales?
+How many people did Caterpillar employ?
+What does Caterpillar say about dealer inventory changes affecting its sales?
+How much did Caterpillar spend on capital expenditures?
+How large are Caterpillar's pension and postretirement benefit obligations?
+
+# Coca-Cola 10-K FY2025
+How does Coca-Cola describe its relationship with its bottling partners?
+How much did currency exchange rates affect Coca-Cola's net operating revenues?
+What share of Coca-Cola's unit case volume came from outside the United States?
+What are Coca-Cola's operating segments?
+How much did Coca-Cola record in other operating charges?
+What was Coca-Cola's gross profit margin?
+How much did Coca-Cola's unit case volume grow?
+What equity method investments does Coca-Cola hold?
+What are Coca-Cola's main ingredients and packaging raw materials?
+How many employees did Coca-Cola have worldwide?
+
+# Pfizer 10-K FY2025
+Which Pfizer products had the largest revenues?
+What does Pfizer say about upcoming loss of exclusivity on key products?
+How did Pfizer's Comirnaty and Paxlovid revenues change?
+What acquisitions did Pfizer complete or announce?
+How much acquired in-process research and development expense did Pfizer record?
+How much did Pfizer record in restructuring or cost-realignment charges?
+How did Pfizer's revenues split between the U.S. and international markets?
+What does Pfizer say about Medicare drug price negotiation under the Inflation Reduction Act?
+How much goodwill did Pfizer report?
+What were Pfizer's selling, informational and administrative expenses?
+
+# Walmart 10-K FY2026
+How did Walmart's net sales split across Walmart U.S., Walmart International and Sam's Club?
+How fast did Walmart's eCommerce sales grow?
+How much membership and other income did Walmart earn?
+How many retail units does Walmart operate?
+What was Walmart U.S. comparable sales growth?
+What was Walmart's gross profit rate?
+How many associates does Walmart employ?
+How much did Walmart spend on capital expenditures?
+What does Walmart say about its advertising business?
+What are Walmart's operating lease obligations?
+
+# JPMorgan Chase 10-K FY2025
+What was JPMorgan's CET1 capital ratio?
+How much did JPMorgan set aside as a provision for credit losses?
+What was JPMorgan's net interest income?
+What were JPMorgan's total deposits?
+What are JPMorgan's reportable business segments?
+What was JPMorgan's return on tangible common equity?
+How many employees did JPMorgan have?
+What was JPMorgan's total noninterest expense?
+What were JPMorgan's total loans?
+What was JPMorgan's liquidity coverage ratio?

@@ -1,0 +1,877 @@
+{
+ "about": "VALIDATION set: tune here, never on benchmarks/questions.json (the test set). Questions and answer pages are generated from SEC XBRL facts by src/validation.py; 'value' is the reported figure.",
+ "filings": {
+  "0000320193-26-000026": {
+   "cik": "0000320193",
+   "label": "Apple 10-K FY2026"
+  },
+  "0000018230-26-000008": {
+   "cik": "0000018230",
+   "label": "Caterpillar 10-K FY2025"
+  },
+  "0001628280-26-010047": {
+   "cik": "0000021344",
+   "label": "Coca-Cola 10-K FY2025"
+  },
+  "0000078003-26-000026": {
+   "cik": "0000078003",
+   "label": "Pfizer 10-K FY2025"
+  },
+  "0000104169-26-000055": {
+   "cik": "0000104169",
+   "label": "Walmart 10-K FY2026"
+  },
+  "0001628280-26-008131": {
+   "cik": "0000019617",
+   "label": "JPMorgan Chase 10-K FY2025"
+  }
+ },
+ "questions": [
+  {
+   "id": "apple-RevenueFromContractWithCustomerExcludingAssessedTax",
+   "accession": "0000320193-26-000026",
+   "topic": "revenue",
+   "pages": [
+    28,
+    29,
+    35,
+    43,
+    57,
+    58
+   ],
+   "question": "What were Apple's total net sales or revenue in fiscal 2026?",
+   "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+   "value": 478834000000
+  },
+  {
+   "id": "apple-NetIncomeLoss",
+   "accession": "0000320193-26-000026",
+   "topic": "earnings",
+   "pages": [
+    35,
+    36,
+    39,
+    40,
+    43
+   ],
+   "question": "What was Apple's net income in fiscal 2026?",
+   "tag": "NetIncomeLoss",
+   "value": 132175000000
+  },
+  {
+   "id": "apple-EarningsPerShareDiluted",
+   "accession": "0000320193-26-000026",
+   "topic": "earnings",
+   "pages": [
+    35,
+    43
+   ],
+   "question": "What were Apple's diluted earnings per share in fiscal 2026?",
+   "tag": "EarningsPerShareDiluted",
+   "value": 8.98
+  },
+  {
+   "id": "apple-OperatingIncomeLoss",
+   "accession": "0000320193-26-000026",
+   "topic": "earnings",
+   "pages": [
+    35,
+    57
+   ],
+   "question": "What was Apple's operating income in fiscal 2026?",
+   "tag": "OperatingIncomeLoss",
+   "value": 158063000000
+  },
+  {
+   "id": "apple-Assets",
+   "accession": "0000320193-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    37
+   ],
+   "question": "What were Apple's total assets at the end of fiscal 2026?",
+   "tag": "Assets",
+   "value": 404548000000
+  },
+  {
+   "id": "apple-CashAndCashEquivalentsAtCarryingValue",
+   "accession": "0000320193-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    37,
+    40,
+    44
+   ],
+   "question": "How much cash and cash equivalents did Apple hold at the end of fiscal 2026?",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "value": 36305000000
+  },
+  {
+   "id": "apple-InventoryNet",
+   "accession": "0000320193-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    37,
+    48
+   ],
+   "question": "What was Apple's inventory at the end of fiscal 2026?",
+   "tag": "InventoryNet",
+   "value": 14541000000
+  },
+  {
+   "id": "apple-StockholdersEquity",
+   "accession": "0000320193-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    37,
+    39
+   ],
+   "question": "What was Apple's total shareholders' equity at the end of fiscal 2026?",
+   "tag": "StockholdersEquity",
+   "value": 112093000000
+  },
+  {
+   "id": "apple-NetCashProvidedByUsedInOperatingActivities",
+   "accession": "0000320193-26-000026",
+   "topic": "cash flow",
+   "pages": [
+    40
+   ],
+   "question": "How much cash did Apple generate from operating activities in fiscal 2026?",
+   "tag": "NetCashProvidedByUsedInOperatingActivities",
+   "value": 145097000000
+  },
+  {
+   "id": "apple-PaymentsOfDividends",
+   "accession": "0000320193-26-000026",
+   "topic": "capital return",
+   "pages": [
+    40
+   ],
+   "question": "How much did Apple pay in dividends in fiscal 2026?",
+   "tag": "PaymentsOfDividends",
+   "value": 15721000000
+  },
+  {
+   "id": "apple-PaymentsForRepurchaseOfCommonStock",
+   "accession": "0000320193-26-000026",
+   "topic": "capital return",
+   "pages": [
+    40
+   ],
+   "question": "How much did Apple spend repurchasing its own shares in fiscal 2026?",
+   "tag": "PaymentsForRepurchaseOfCommonStock",
+   "value": 86390000000
+  },
+  {
+   "id": "apple-ResearchAndDevelopmentExpense",
+   "accession": "0000320193-26-000026",
+   "topic": "expenses",
+   "pages": [
+    30,
+    35,
+    57
+   ],
+   "question": "How much did Apple spend on research and development in fiscal 2026?",
+   "tag": "ResearchAndDevelopmentExpense",
+   "value": 45765000000
+  },
+  {
+   "id": "apple-IncomeTaxExpenseBenefit",
+   "accession": "0000320193-26-000026",
+   "topic": "tax",
+   "pages": [
+    31,
+    35,
+    49,
+    50
+   ],
+   "question": "What was Apple's provision for income taxes in fiscal 2026?",
+   "tag": "IncomeTaxExpenseBenefit",
+   "value": 27062000000
+  },
+  {
+   "id": "apple-LongTermDebtNoncurrent",
+   "accession": "0000320193-26-000026",
+   "topic": "debt",
+   "pages": [
+    37,
+    54
+   ],
+   "question": "How much long-term debt did Apple report at the end of fiscal 2026?",
+   "tag": "LongTermDebtNoncurrent",
+   "value": 68208000000
+  },
+  {
+   "id": "caterpillar-Revenues",
+   "accession": "0000018230-26-000008",
+   "topic": "revenue",
+   "pages": [
+    35,
+    54,
+    62,
+    124,
+    128
+   ],
+   "question": "What were Caterpillar's total revenues in fiscal 2025?",
+   "tag": "Revenues",
+   "value": 67589000000
+  },
+  {
+   "id": "caterpillar-EarningsPerShareDiluted",
+   "accession": "0000018230-26-000008",
+   "topic": "earnings",
+   "pages": [
+    31,
+    51,
+    62,
+    111
+   ],
+   "question": "What were Caterpillar's diluted earnings per share in fiscal 2025?",
+   "tag": "EarningsPerShareDiluted",
+   "value": 18.81
+  },
+  {
+   "id": "caterpillar-OperatingIncomeLoss",
+   "accession": "0000018230-26-000008",
+   "topic": "earnings",
+   "pages": [
+    36,
+    51,
+    54,
+    62
+   ],
+   "question": "What was Caterpillar's operating income in fiscal 2025?",
+   "tag": "OperatingIncomeLoss",
+   "value": 11151000000
+  },
+  {
+   "id": "caterpillar-Assets",
+   "accession": "0000018230-26-000008",
+   "topic": "balance sheet",
+   "pages": [
+    55,
+    64,
+    127
+   ],
+   "question": "What were Caterpillar's total assets at the end of fiscal 2025?",
+   "tag": "Assets",
+   "value": 98585000000
+  },
+  {
+   "id": "caterpillar-CashAndCashEquivalentsAtCarryingValue",
+   "accession": "0000018230-26-000008",
+   "topic": "balance sheet",
+   "pages": [
+    55,
+    64
+   ],
+   "question": "How much cash and cash equivalents did Caterpillar hold at the end of fiscal 2025?",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "value": 9980000000
+  },
+  {
+   "id": "caterpillar-InventoryNet",
+   "accession": "0000018230-26-000008",
+   "topic": "balance sheet",
+   "pages": [
+    55,
+    64,
+    95
+   ],
+   "question": "What was Caterpillar's inventory at the end of fiscal 2025?",
+   "tag": "InventoryNet",
+   "value": 18135000000
+  },
+  {
+   "id": "caterpillar-NetCashProvidedByUsedInOperatingActivities",
+   "accession": "0000018230-26-000008",
+   "topic": "cash flow",
+   "pages": [
+    56,
+    68
+   ],
+   "question": "How much cash did Caterpillar generate from operating activities in fiscal 2025?",
+   "tag": "NetCashProvidedByUsedInOperatingActivities",
+   "value": 11739000000
+  },
+  {
+   "id": "caterpillar-PaymentsOfDividendsCommonStock",
+   "accession": "0000018230-26-000008",
+   "topic": "capital return",
+   "pages": [
+    56,
+    68,
+    127
+   ],
+   "question": "How much did Caterpillar pay in common stock dividends in fiscal 2025?",
+   "tag": "PaymentsOfDividendsCommonStock",
+   "value": 2749000000
+  },
+  {
+   "id": "caterpillar-PaymentsForRepurchaseOfCommonStock",
+   "accession": "0000018230-26-000008",
+   "topic": "capital return",
+   "pages": [
+    56,
+    67,
+    68
+   ],
+   "question": "How much did Caterpillar spend repurchasing its own shares in fiscal 2025?",
+   "tag": "PaymentsForRepurchaseOfCommonStock",
+   "value": 5190000000
+  },
+  {
+   "id": "caterpillar-ResearchAndDevelopmentExpense",
+   "accession": "0000018230-26-000008",
+   "topic": "expenses",
+   "pages": [
+    54,
+    62
+   ],
+   "question": "How much did Caterpillar spend on research and development in fiscal 2025?",
+   "tag": "ResearchAndDevelopmentExpense",
+   "value": 2148000000
+  },
+  {
+   "id": "caterpillar-IncomeTaxExpenseBenefit",
+   "accession": "0000018230-26-000008",
+   "topic": "tax",
+   "pages": [
+    51,
+    52,
+    54,
+    62,
+    83,
+    84
+   ],
+   "question": "What was Caterpillar's provision for income taxes in fiscal 2025?",
+   "tag": "IncomeTaxExpenseBenefit",
+   "value": 2768000000
+  },
+  {
+   "id": "caterpillar-LongTermDebtNoncurrent",
+   "accession": "0000018230-26-000008",
+   "topic": "debt",
+   "pages": [
+    55,
+    109
+   ],
+   "question": "How much long-term debt did Caterpillar report at the end of fiscal 2025?",
+   "tag": "LongTermDebtNoncurrent",
+   "value": 30696000000
+  },
+  {
+   "id": "coca-Revenues",
+   "accession": "0001628280-26-010047",
+   "topic": "revenue",
+   "pages": [
+    48,
+    64,
+    79,
+    120,
+    121
+   ],
+   "question": "What were Coca-Cola's total revenues in fiscal 2025?",
+   "tag": "Revenues",
+   "value": 47941000000
+  },
+  {
+   "id": "coca-NetIncomeLoss",
+   "accession": "0001628280-26-010047",
+   "topic": "earnings",
+   "pages": [
+    64,
+    68,
+    110
+   ],
+   "question": "What was Coca-Cola's net income in fiscal 2025?",
+   "tag": "NetIncomeLoss",
+   "value": 13107000000
+  },
+  {
+   "id": "coca-EarningsPerShareDiluted",
+   "accession": "0001628280-26-010047",
+   "topic": "earnings",
+   "pages": [
+    64
+   ],
+   "question": "What were Coca-Cola's diluted earnings per share in fiscal 2025?",
+   "tag": "EarningsPerShareDiluted",
+   "value": 3.04
+  },
+  {
+   "id": "coca-OperatingIncomeLoss",
+   "accession": "0001628280-26-010047",
+   "topic": "earnings",
+   "pages": [
+    51,
+    64,
+    121
+   ],
+   "question": "What was Coca-Cola's operating income in fiscal 2025?",
+   "tag": "OperatingIncomeLoss",
+   "value": 13762000000
+  },
+  {
+   "id": "coca-Assets",
+   "accession": "0001628280-26-010047",
+   "topic": "balance sheet",
+   "pages": [
+    66
+   ],
+   "question": "What were Coca-Cola's total assets at the end of fiscal 2025?",
+   "tag": "Assets",
+   "value": 104816000000
+  },
+  {
+   "id": "coca-CashAndCashEquivalentsAtCarryingValue",
+   "accession": "0001628280-26-010047",
+   "topic": "balance sheet",
+   "pages": [
+    66,
+    67,
+    71
+   ],
+   "question": "How much cash and cash equivalents did Coca-Cola hold at the end of fiscal 2025?",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "value": 10270000000
+  },
+  {
+   "id": "coca-InventoryNet",
+   "accession": "0001628280-26-010047",
+   "topic": "balance sheet",
+   "pages": [
+    66,
+    72
+   ],
+   "question": "What was Coca-Cola's inventory at the end of fiscal 2025?",
+   "tag": "InventoryNet",
+   "value": 4425000000
+  },
+  {
+   "id": "coca-StockholdersEquity",
+   "accession": "0001628280-26-010047",
+   "topic": "balance sheet",
+   "pages": [
+    66,
+    68
+   ],
+   "question": "What was Coca-Cola's total shareholders' equity at the end of fiscal 2025?",
+   "tag": "StockholdersEquity",
+   "value": 32169000000
+  },
+  {
+   "id": "coca-NetCashProvidedByUsedInOperatingActivities",
+   "accession": "0001628280-26-010047",
+   "topic": "cash flow",
+   "pages": [
+    56,
+    67
+   ],
+   "question": "How much cash did Coca-Cola generate from operating activities in fiscal 2025?",
+   "tag": "NetCashProvidedByUsedInOperatingActivities",
+   "value": 7408000000
+  },
+  {
+   "id": "coca-PaymentsOfDividends",
+   "accession": "0001628280-26-010047",
+   "topic": "capital return",
+   "pages": [
+    58,
+    67,
+    68
+   ],
+   "question": "How much did Coca-Cola pay in dividends in fiscal 2025?",
+   "tag": "PaymentsOfDividends",
+   "value": 8779000000
+  },
+  {
+   "id": "coca-PaymentsForRepurchaseOfCommonStock",
+   "accession": "0001628280-26-010047",
+   "topic": "capital return",
+   "pages": [
+    58,
+    67
+   ],
+   "question": "How much did Coca-Cola spend repurchasing its own shares in fiscal 2025?",
+   "tag": "PaymentsForRepurchaseOfCommonStock",
+   "value": 746000000
+  },
+  {
+   "id": "coca-IncomeTaxExpenseBenefit",
+   "accession": "0001628280-26-010047",
+   "topic": "tax",
+   "pages": [
+    53,
+    64,
+    107
+   ],
+   "question": "What was Coca-Cola's provision for income taxes in fiscal 2025?",
+   "tag": "IncomeTaxExpenseBenefit",
+   "value": 2861000000
+  },
+  {
+   "id": "pfizer-Revenues",
+   "accession": "0000078003-26-000026",
+   "topic": "revenue",
+   "pages": [
+    46,
+    65,
+    125,
+    126,
+    127
+   ],
+   "question": "What were Pfizer's total revenues in fiscal 2025?",
+   "tag": "Revenues",
+   "value": 62579000000
+  },
+  {
+   "id": "pfizer-NetIncomeLoss",
+   "accession": "0000078003-26-000026",
+   "topic": "earnings",
+   "pages": [
+    58,
+    65,
+    70,
+    115
+   ],
+   "question": "What was Pfizer's net income in fiscal 2025?",
+   "tag": "NetIncomeLoss",
+   "value": 7771000000
+  },
+  {
+   "id": "pfizer-EarningsPerShareDiluted",
+   "accession": "0000078003-26-000026",
+   "topic": "earnings",
+   "pages": [
+    40,
+    58,
+    65
+   ],
+   "question": "What were Pfizer's diluted earnings per share in fiscal 2025?",
+   "tag": "EarningsPerShareDiluted",
+   "value": 1.36
+  },
+  {
+   "id": "pfizer-Assets",
+   "accession": "0000078003-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    68
+   ],
+   "question": "What were Pfizer's total assets at the end of fiscal 2025?",
+   "tag": "Assets",
+   "value": 208160000000
+  },
+  {
+   "id": "pfizer-CashAndCashEquivalentsAtCarryingValue",
+   "accession": "0000078003-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    68,
+    87
+   ],
+   "question": "How much cash and cash equivalents did Pfizer hold at the end of fiscal 2025?",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "value": 1142000000
+  },
+  {
+   "id": "pfizer-InventoryNet",
+   "accession": "0000078003-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    68,
+    102
+   ],
+   "question": "What was Pfizer's inventory at the end of fiscal 2025?",
+   "tag": "InventoryNet",
+   "value": 10654000000
+  },
+  {
+   "id": "pfizer-StockholdersEquity",
+   "accession": "0000078003-26-000026",
+   "topic": "balance sheet",
+   "pages": [
+    68,
+    70
+   ],
+   "question": "What was Pfizer's total shareholders' equity at the end of fiscal 2025?",
+   "tag": "StockholdersEquity",
+   "value": 86476000000
+  },
+  {
+   "id": "pfizer-NetCashProvidedByUsedInOperatingActivities",
+   "accession": "0000078003-26-000026",
+   "topic": "cash flow",
+   "pages": [
+    60,
+    71
+   ],
+   "question": "How much cash did Pfizer generate from operating activities in fiscal 2025?",
+   "tag": "NetCashProvidedByUsedInOperatingActivities",
+   "value": 11704000000
+  },
+  {
+   "id": "pfizer-IncomeTaxExpenseBenefit",
+   "accession": "0000078003-26-000026",
+   "topic": "tax",
+   "pages": [
+    47,
+    53,
+    65,
+    87,
+    89,
+    90
+   ],
+   "question": "What was Pfizer's provision for income taxes in fiscal 2025?",
+   "tag": "IncomeTaxExpenseBenefit",
+   "value": -266000000
+  },
+  {
+   "id": "pfizer-LongTermDebtNoncurrent",
+   "accession": "0000078003-26-000026",
+   "topic": "debt",
+   "pages": [
+    68,
+    98
+   ],
+   "question": "How much long-term debt did Pfizer report at the end of fiscal 2025?",
+   "tag": "LongTermDebtNoncurrent",
+   "value": 61641000000
+  },
+  {
+   "id": "walmart-RevenueFromContractWithCustomerExcludingAssessedTax",
+   "accession": "0000104169-26-000055",
+   "topic": "revenue",
+   "pages": [
+    35,
+    38,
+    52,
+    77
+   ],
+   "question": "What were Walmart's total net sales or revenue in fiscal 2026?",
+   "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+   "value": 706413000000
+  },
+  {
+   "id": "walmart-NetIncomeLoss",
+   "accession": "0000104169-26-000055",
+   "topic": "earnings",
+   "pages": [
+    52,
+    53,
+    55,
+    63
+   ],
+   "question": "What was Walmart's net income in fiscal 2026?",
+   "tag": "NetIncomeLoss",
+   "value": 21893000000
+  },
+  {
+   "id": "walmart-EarningsPerShareDiluted",
+   "accession": "0000104169-26-000055",
+   "topic": "earnings",
+   "pages": [
+    39,
+    52,
+    63
+   ],
+   "question": "What were Walmart's diluted earnings per share in fiscal 2026?",
+   "tag": "EarningsPerShareDiluted",
+   "value": 2.73
+  },
+  {
+   "id": "walmart-OperatingIncomeLoss",
+   "accession": "0000104169-26-000055",
+   "topic": "earnings",
+   "pages": [
+    35,
+    36,
+    38,
+    52,
+    77
+   ],
+   "question": "What was Walmart's operating income in fiscal 2026?",
+   "tag": "OperatingIncomeLoss",
+   "value": 29825000000
+  },
+  {
+   "id": "walmart-Assets",
+   "accession": "0000104169-26-000055",
+   "topic": "balance sheet",
+   "pages": [
+    36,
+    54,
+    78
+   ],
+   "question": "What were Walmart's total assets at the end of fiscal 2026?",
+   "tag": "Assets",
+   "value": 284668000000
+  },
+  {
+   "id": "walmart-CashAndCashEquivalentsAtCarryingValue",
+   "accession": "0000104169-26-000055",
+   "topic": "balance sheet",
+   "pages": [
+    54
+   ],
+   "question": "How much cash and cash equivalents did Walmart hold at the end of fiscal 2026?",
+   "tag": "CashAndCashEquivalentsAtCarryingValue",
+   "value": 10727000000
+  },
+  {
+   "id": "walmart-InventoryNet",
+   "accession": "0000104169-26-000055",
+   "topic": "balance sheet",
+   "pages": [
+    54
+   ],
+   "question": "What was Walmart's inventory at the end of fiscal 2026?",
+   "tag": "InventoryNet",
+   "value": 58851000000
+  },
+  {
+   "id": "walmart-StockholdersEquity",
+   "accession": "0000104169-26-000055",
+   "topic": "balance sheet",
+   "pages": [
+    54,
+    55
+   ],
+   "question": "What was Walmart's total shareholders' equity at the end of fiscal 2026?",
+   "tag": "StockholdersEquity",
+   "value": 99617000000
+  },
+  {
+   "id": "walmart-NetCashProvidedByUsedInOperatingActivities",
+   "accession": "0000104169-26-000055",
+   "topic": "cash flow",
+   "pages": [
+    37,
+    42,
+    56
+   ],
+   "question": "How much cash did Walmart generate from operating activities in fiscal 2026?",
+   "tag": "NetCashProvidedByUsedInOperatingActivities",
+   "value": 41565000000
+  },
+  {
+   "id": "walmart-PaymentsOfDividendsCommonStock",
+   "accession": "0000104169-26-000055",
+   "topic": "capital return",
+   "pages": [
+    55,
+    56
+   ],
+   "question": "How much did Walmart pay in common stock dividends in fiscal 2026?",
+   "tag": "PaymentsOfDividendsCommonStock",
+   "value": 7507000000
+  },
+  {
+   "id": "walmart-PaymentsForRepurchaseOfCommonStock",
+   "accession": "0000104169-26-000055",
+   "topic": "capital return",
+   "pages": [
+    44,
+    56,
+    66
+   ],
+   "question": "How much did Walmart spend repurchasing its own shares in fiscal 2026?",
+   "tag": "PaymentsForRepurchaseOfCommonStock",
+   "value": 8088000000
+  },
+  {
+   "id": "walmart-IncomeTaxExpenseBenefit",
+   "accession": "0000104169-26-000055",
+   "topic": "tax",
+   "pages": [
+    52,
+    70,
+    71
+   ],
+   "question": "What was Walmart's provision for income taxes in fiscal 2026?",
+   "tag": "IncomeTaxExpenseBenefit",
+   "value": 7199000000
+  },
+  {
+   "id": "walmart-LongTermDebtNoncurrent",
+   "accession": "0000104169-26-000055",
+   "topic": "debt",
+   "pages": [
+    43,
+    54,
+    67
+   ],
+   "question": "How much long-term debt did Walmart report at the end of fiscal 2026?",
+   "tag": "LongTermDebtNoncurrent",
+   "value": 34624000000
+  },
+  {
+   "id": "jpmorgan-EarningsPerShareDiluted",
+   "accession": "0001628280-26-008131",
+   "topic": "earnings",
+   "pages": [
+    46,
+    49,
+    167,
+    289
+   ],
+   "question": "What were JPMorgan Chase's diluted earnings per share in fiscal 2025?",
+   "tag": "EarningsPerShareDiluted",
+   "value": 20.02
+  },
+  {
+   "id": "jpmorgan-StockholdersEquity",
+   "accession": "0001628280-26-008131",
+   "topic": "balance sheet",
+   "pages": [
+    46,
+    58,
+    97,
+    169,
+    170,
+    313
+   ],
+   "question": "What was JPMorgan Chase's total shareholders' equity at the end of fiscal 2025?",
+   "tag": "StockholdersEquity",
+   "value": 362438000000
+  },
+  {
+   "id": "jpmorgan-NetCashProvidedByUsedInOperatingActivities",
+   "accession": "0001628280-26-008131",
+   "topic": "cash flow",
+   "pages": [
+    60,
+    171
+   ],
+   "question": "How much cash did JPMorgan Chase generate from operating activities in fiscal 2025?",
+   "tag": "NetCashProvidedByUsedInOperatingActivities",
+   "value": -147782000000
+  },
+  {
+   "id": "jpmorgan-PaymentsOfDividends",
+   "accession": "0001628280-26-008131",
+   "topic": "capital return",
+   "pages": [
+    171,
+    314
+   ],
+   "question": "How much did JPMorgan Chase pay in dividends in fiscal 2025?",
+   "tag": "PaymentsOfDividends",
+   "value": 16625000000
+  },
+  {
+   "id": "jpmorgan-PaymentsForRepurchaseOfCommonStock",
+   "accession": "0001628280-26-008131",
+   "topic": "capital return",
+   "pages": [
+    171,
+    314
+   ],
+   "question": "How much did JPMorgan Chase spend repurchasing its own shares in fiscal 2025?",
+   "tag": "PaymentsForRepurchaseOfCommonStock",
+   "value": 31591000000
+  }
+ ]
+}

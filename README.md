@@ -1,9 +1,74 @@
 # EDGAR Filing RAG with NVIDIA Nemotron Parse
 
-A small, page-oriented prototype for fetching SEC 10-K/10-Q filings, parsing
-page images with NVIDIA Nemotron Parse, and asking questions against a local
-vector index. This is not financial advice or a substitute for checking the
-original filings.
+Ask a question about an SEC 10-K and get an answer that **cites the page it came from** and
+**re-checks its arithmetic in Python**. Reviewer feedback (yours, or Claude's) is stored and used to
+train a small model that decides which excerpts reach the LLM. Every change to that model is
+scored on held-out questions before it ships.
+
+Not financial advice: always check the original filing.
+
+```mermaid
+flowchart LR
+    A[10-K PDF from EDGAR] --> B[PDF text, every page]
+    A --> C[Nemotron Parse, table pages]
+    C -->|numbers must match PDF text| D[(SQLite index)]
+    B --> D
+    D --> E[Hybrid search: keyword + vector]
+    E --> F[Learned re-ranker]
+    F --> G[LLM answer with page citations]
+    G --> H[Calculation receipt in Python]
+    G --> I[Review in the app: approve, correct, mark excerpts]
+    I -->|feedback ledger| F
+```
+
+## Results
+
+Retrieval is scored as "is a page that answers the question among the top 5 excerpts?" on a 35-question
+test set about Seagate and KKR (`benchmarks/questions.json`). Full history in `docs/improvement-plan.md`.
+
+**1. Indexing every page and adding keyword search did most of the work.**
+
+| Stage (Seagate + KKR indexed) | Answer page in top 5 |
+|---|---|
+| 14 hand-picked pages, vector search | 6 / 35 |
+| Free PDF text for every page + keyword/vector hybrid search | **28 / 35** |
+| + Nemotron Parse on 139 table pages, number-checked | 28 / 35 (no change) |
+
+Parse did not help retrieval, and on KKR's dense tables 82 of 115 parsed pages had changed or dropped
+digits. The number check caught them and kept the PDF text instead. Parse is optional (`--pages tables`).
+
+**2. A learned re-ranker trained on reviewer feedback did not transfer.** Six more companies were then
+indexed (8 ten-Ks, 1,332 pages), which lowered plain search on the test set to 24/35. A re-ranker was
+trained on 441 labelled excerpts from 60 practice questions, tuned on a validation set of 66 questions
+from the six other companies (answer pages located from their XBRL data), and scored on the test set once.
+
+| | Plain hybrid search | + learned re-ranker |
+|---|---|---|
+| Validation, top 5 (66 questions, used to tune) | 47 | **61** |
+| Test, top 5 (35 questions, held out from tuning) | 24 | 24 |
+| Test, right page ranked first | 12 | **15** |
+
+It learned to prefer financial tables. That suits the validation questions, which all ask for a figure
+from a table, but on new companies it fixed 3 test questions and broke 3. It does rank the right page
+first more often.
+
+**Next:** add prose and risk-factor questions to training, build a fresh test set from new companies
+(this one has now guided several decisions), and score whole answers, not only retrieval.
+
+58 automated tests pass (`python -m unittest discover -s tests`).
+
+## Design choices
+
+- **Parses must agree with the PDF.** The PDF's own text has exact digits but jumbles table
+  columns; Nemotron Parse rebuilds the table but can misread a digit. A parse is kept only if its
+  significant numbers match the PDF text, otherwise it is quarantined and the page uses plain text.
+- **Arithmetic runs in code.** Margins, growth and ratios are recomputed from cited excerpts and shown
+  as a receipt, rather than trusted from the LLM.
+- **Feedback is never lost.** Every question, excerpt, answer and review is logged in a SQLite ledger,
+  tagged by reviewer (`you` or `claude`); a human mark always overrides.
+- **Test set is locked.** Scoring it needs `--final`, and marks on test filings are never used for training.
+- **A model must earn promotion.** A re-trained ranker replaces the current one only if it wins on
+  validation by at least 2 questions.
 
 ## Setup
 
@@ -75,7 +140,7 @@ desired pages; do the same if changing the model's embedding configuration.
 Keep the cache and index private if the model endpoints or questions are
 sensitive.
 
-Retrieval uses cosine similarity over locally stored embedding vectors. The chat
+Retrieval merges keyword search (SQLite FTS5) and vector search by rank, then the learned re-ranker reorders the top candidates if `data/ranker.json` exists. The chat
 model is instructed to answer only from retrieved chunks and cite them; the CLI
 rejects missing or invalid citation labels and prints source filing URLs and
 rendered page numbers. No retrieved context yields an explicit "I don't know".
@@ -179,6 +244,49 @@ reserved for verified results and primary buttons) is set in
 By default everything lives in `data/` under the working directory. Set
 `EDGAR_DATA_DIR` to use another folder (for example a Docker volume); the CLI
 and the UI both honor it.
+
+## Docker
+
+The image is built on Playwright's Python image (which ships Chromium), and
+Compose mounts `./data` into the container, so filings, the index, quarantine
+logs, and the feedback ledger survive rebuilds and restarts.
+
+```bash
+cp .env.example .env        # then fill in your values (skip if you already have .env)
+docker compose up --build -d
+```
+
+Open http://localhost:8501. The port is bound to `127.0.0.1` because the UI has
+no login; don't expose it on a network without adding authentication. Secrets
+come from `.env` at run time and are never copied into the image
+(`.dockerignore` excludes `.env` and `data/`).
+
+Run the CLI inside the same container setup, for example to ingest pages:
+
+```bash
+docker compose run --rm app python3 edgar_rag.py ingest --cik 1137789 --form 10-Q --pages 1
+```
+
+The container runs as user ID 1000 so files it writes to `./data` stay yours;
+if your user ID differs (`id -u`), prefix commands with
+`APP_UID=$(id -u) APP_GID=$(id -g)`. Stop with `docker compose down`; `./data` is kept.
+
+## Review loop and learned re-ranker
+
+The re-ranker (`src/ranker.py`) is a logistic regression in numpy over general features: how each
+search ranked a chunk, whether it is a table or financial statement, which 10-K Item it is in, and
+whether the question asks for a number. It never memorises chunks, so what it learns transfers to other
+filings. Marks come from the app ("Mark the retrieved excerpts") or from the review loop:
+
+```bash
+python -m src.review_loop pull --questions benchmarks/review_questions.txt --out sheet.md
+python -m src.review_loop mark judgments.json --reviewer claude
+python -m src.review_loop climb          # train a small grid, promote only if validation improves
+python -m src.review_loop score --questions benchmarks/questions.json --ranker auto --final   # once
+```
+
+`pull` runs search only (no LLM call) and logs each run as a "search only" record you can review in
+the app. Delete `data/ranker.json` to go back to plain hybrid search.
 
 ## Tests
 

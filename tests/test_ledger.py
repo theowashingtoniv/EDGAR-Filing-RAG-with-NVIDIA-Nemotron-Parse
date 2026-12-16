@@ -44,6 +44,50 @@ class LedgerTests(unittest.TestCase):
         # A question that was never embedded (empty index) can still be logged.
         ledger.log_interaction(self.db, make_result("Empty?", None, status="no_context", answer="I don't know"))
 
+    def test_excerpt_marks_latest_wins_and_only_retrieved(self):
+        interaction = ledger.log_interaction(self.db, make_result("Revenue?", [1.0, 0.0]))
+        excerpt = ("0000320193-25-000001", 3, 0)
+        self.assertEqual(ledger.get_interaction(self.db, interaction)["marks"], {})
+        ledger.mark_excerpt(self.db, interaction, *excerpt, "wrong")
+        ledger.mark_excerpt(self.db, interaction, *excerpt, "good")
+        self.assertEqual(ledger.excerpt_marks(self.db, interaction), {excerpt: {"mark": "good", "reviewer": "you"}})
+        ledger.mark_excerpt(self.db, interaction, *excerpt, "wrong", reviewer="claude")
+        self.assertEqual(ledger.excerpt_marks(self.db, interaction), {excerpt: {"mark": "wrong", "reviewer": "claude"}})
+        self.assertEqual(ledger.recent_interactions(self.db)[0]["marked"], 1)
+        ledger.mark_excerpt(self.db, interaction, *excerpt, "cleared")
+        self.assertEqual(ledger.get_interaction(self.db, interaction)["marks"], {})
+        self.assertEqual(ledger.recent_interactions(self.db)[0]["marked"], 0)
+        # Every mark is kept, so the history of judgments is never lost.
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM excerpt_marks").fetchone()[0], 4)
+        for args, message in [((interaction, *excerpt, "maybe"), "Mark must be"),
+                              ((interaction, "0000320193-25-000001", 4, 0, "good"), "was not retrieved"),
+                              ((999, *excerpt, "good"), "No interaction")]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, message):
+                ledger.mark_excerpt(self.db, *args)
+        with self.assertRaisesRegex(ValueError, "Reviewer must be"):
+            ledger.mark_excerpt(self.db, interaction, *excerpt, "good", reviewer="robot")
+
+    def test_answer_pages(self):
+        interaction = ledger.log_interaction(self.db, make_result("Revenue by region?", [1.0, 0.0]))
+        ledger.add_answer_page(self.db, interaction, " 0000320193-25-000001 ", 78, note=" Note 15 table ")
+        ledger.add_answer_page(self.db, interaction, "0000320193-25-000001", 79, reviewer="claude")
+        stored = ledger.get_interaction(self.db, interaction)["answer_pages"]
+        self.assertEqual([(p["accession"], p["page"], p["note"], p["reviewer"]) for p in stored],
+                         [("0000320193-25-000001", 78, "Note 15 table", "you"), ("0000320193-25-000001", 79, None, "claude")])
+        for args, message in [((interaction, "", 78), "Choose the filing"), ((interaction, "a", 0), "1 or more"),
+                              ((interaction, "a", "78"), "1 or more"), ((999, "a", 78), "No interaction")]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, message):
+                ledger.add_answer_page(self.db, *args)
+
+    def test_mark_tables_without_reviewer_gain_it(self):
+        path = Path(self.tmp.name) / "step1.sqlite3"
+        old = sqlite3.connect(path)
+        old.executescript(ledger.SCHEMA.replace(",\n    reviewer TEXT NOT NULL DEFAULT 'you' CHECK (reviewer IN ('you', 'claude'))", ""))
+        old.close()
+        with closing(ledger.connect(path)) as db:
+            for table in ("excerpt_marks", "answer_pages"):
+                self.assertIn("reviewer", {row[1] for row in db.execute(f"PRAGMA table_info({table})")})
+
     def test_older_ledger_gains_calculation_column(self):
         path = Path(self.tmp.name) / "old.sqlite3"
         old = sqlite3.connect(path)

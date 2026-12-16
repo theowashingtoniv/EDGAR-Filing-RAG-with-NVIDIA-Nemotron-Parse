@@ -1,6 +1,7 @@
 """Small, page-oriented EDGAR retrieval and question-answering prototype."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import math
@@ -13,8 +14,8 @@ import time
 
 import requests
 
-from src import calc, ledger
-from src.validate import validate_page, record_result
+from src import calc, ledger, pages as page_facts, ranker as ranker_model
+from src.validate import only_number_problems, validate_page, record_result
 from src.vectors import cosine
 
 # Cache, index, quarantine logs and ledger. Override with EDGAR_DATA_DIR (e.g. a Docker volume).
@@ -23,6 +24,15 @@ SEC_INTERVAL = 0.2
 _last_sec_request = 0.0
 TOKEN_PATTERN = re.compile(r"<(?:x|y)_\d+(?:\.\d+)?>|<class_[^>]+>")
 CITATION_PATTERN = re.compile(r"\[(\d+)\]")
+EMBED_BATCH = 32            # chunks per embedding request
+PARSE_WORKERS = 4           # Nemotron Parse requests in flight at once
+RETRY_STATUS = {429, 500, 502, 503, 504}
+STOPWORDS = set("a an and are as at by did do does for from has have how in is it its of on or the their this to "
+                "was were what when where which who why with".split())
+WORD_PATTERN = re.compile(r"[a-z0-9]+")
+CANDIDATES = 50             # each search (keyword, vector) proposes this many chunks before merging
+RRF_K = 60                  # standard Reciprocal Rank Fusion constant
+WEAK_MATCH = 0.44           # best similarity below this usually means the answer page is not indexed
 
 
 def required_env(name):
@@ -34,6 +44,17 @@ def required_env(name):
 
 def headers(key=None):
     return {"Authorization": "Bearer " + key} if key else {}
+
+
+def post(url, **kwargs):
+    """requests.post that waits and retries on rate limits (429) and server errors (5xx)."""
+    for attempt in range(5):
+        response = requests.post(url, **kwargs)
+        if getattr(response, "status_code", 200) in RETRY_STATUS and attempt < 4:
+            time.sleep(2 ** attempt)
+            continue
+        response.raise_for_status()
+        return response
 
 
 def sec_get(url):
@@ -97,10 +118,8 @@ def render_pdf(html, destination):
 
 def parse_image(image):
     url = required_env("NEMOTRON_PARSE_URL")
-    with image.open("rb") as file:
-        response = requests.post(url, headers={**headers(os.environ.get("NVIDIA_API_KEY")), "Accept": "application/json"},
-                                 files={"document": (image.name, file, "image/png")}, timeout=600)
-    response.raise_for_status()
+    response = post(url, headers={**headers(os.environ.get("NVIDIA_API_KEY")), "Accept": "application/json"},
+                    files={"document": (image.name, image.read_bytes(), "image/png")}, timeout=600)
     result = response.json()
     if not isinstance(result.get("content"), str):
         raise ValueError("Nemotron Parse response has no content string")
@@ -129,22 +148,37 @@ def chunks(text, size=1800):
 
 
 def api_post(path, payload):
-    base = required_env("MODEL_BASE_URL").rstrip("/")
-    response = requests.post(base + path, json=payload,
-                             headers=headers(os.environ.get("MODEL_API_KEY")), timeout=120)
-    response.raise_for_status()
-    return response.json()
+    """POST to the model API. Chat calls can go to a different provider (e.g. Fireworks) via CHAT_BASE_URL and
+    CHAT_API_KEY, while embeddings stay on MODEL_BASE_URL so the existing index keeps matching."""
+    base, key = required_env("MODEL_BASE_URL"), os.environ.get("MODEL_API_KEY")
+    if path.startswith("/chat") and os.environ.get("CHAT_BASE_URL", "").strip():
+        base, key = os.environ["CHAT_BASE_URL"].strip(), os.environ.get("CHAT_API_KEY")
+    return post(base.rstrip("/") + path, json=payload, headers=headers(key), timeout=120).json()
+
+
+def embed_many(texts, input_type, batch_size=EMBED_BATCH):
+    """One vector per text, sent batch_size texts per request (one request per chunk is ~30x slower)."""
+    model = required_env("EMBEDDING_MODEL")
+    vectors = []
+    for start in range(0, len(texts), batch_size):
+        batch = list(texts[start:start + batch_size])
+        payload = {"model": model, "input": batch}
+        if os.environ.get("EMBEDDING_INPUT_TYPE") == "1":
+            payload["input_type"] = input_type
+        data = api_post("/embeddings", payload)["data"]
+        if len(data) != len(batch):
+            raise ValueError("Embedding response has the wrong number of vectors")
+        for item in sorted(data, key=lambda item: item.get("index", 0)):
+            vector = item["embedding"]
+            if not isinstance(vector, list) or not vector or not all(
+                    isinstance(x, (int, float)) and math.isfinite(x) for x in vector):
+                raise ValueError("Embedding response is not a finite vector")
+            vectors.append(vector)
+    return vectors
 
 
 def embed(text, input_type):
-    model = required_env("EMBEDDING_MODEL")
-    payload = {"model": model, "input": [text]}
-    if os.environ.get("EMBEDDING_INPUT_TYPE") == "1":
-        payload["input_type"] = input_type
-    vector = api_post("/embeddings", payload)["data"][0]["embedding"]
-    if not isinstance(vector, list) or not vector or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in vector):
-        raise ValueError("Embedding response is not a finite vector")
-    return vector
+    return embed_many([text], input_type)[0]
 
 
 def connect():
@@ -155,82 +189,383 @@ def connect():
         metadata TEXT NOT NULL, text TEXT NOT NULL, vector TEXT NOT NULL,
         model TEXT NOT NULL, endpoint TEXT NOT NULL,
         PRIMARY KEY (accession, page, part))""")
+    # Keyword index over the same chunks (SQLite's built-in full-text search; porter = match word stems).
+    db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+        text, accession UNINDEXED, page UNINDEXED, part UNINDEXED, tokenize='porter')""")
+    if db.execute("SELECT COUNT(*) FROM chunks").fetchone() != db.execute("SELECT COUNT(*) FROM chunks_fts").fetchone():
+        with db:
+            db.execute("DELETE FROM chunks_fts")
+            db.execute("INSERT INTO chunks_fts SELECT text, accession, page, part FROM chunks")
     return db
+
+
+def write_chunks(db, metadata, page, pieces, vectors):
+    """Replace one page's chunks (vectors and keyword index) in a single transaction."""
+    model, endpoint = required_env("EMBEDDING_MODEL"), required_env("MODEL_BASE_URL").rstrip("/")
+    accession = metadata["accession"]
+    with db:
+        db.execute("DELETE FROM chunks WHERE accession = ? AND page = ?", (accession, page))
+        db.execute("DELETE FROM chunks_fts WHERE accession = ? AND page = ?", (accession, page))
+        db.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+            (accession, page, i, json.dumps(metadata), piece, json.dumps(vector), model, endpoint)
+            for i, (piece, vector) in enumerate(zip(pieces, vectors))
+        ])
+        db.executemany("INSERT INTO chunks_fts VALUES (?, ?, ?, ?)",
+                       [(piece, accession, page, i) for i, piece in enumerate(pieces)])
 
 
 def index_page(db, metadata, page, content):
     pieces = chunks(content)
     if not pieces:
         raise ValueError(f"No extracted text for page {page}")
-    model, endpoint = required_env("EMBEDDING_MODEL"), required_env("MODEL_BASE_URL").rstrip("/")
-    vectors = [embed(piece, "passage") for piece in pieces]
-    with db:
-        db.execute("DELETE FROM chunks WHERE accession = ? AND page = ?", (metadata["accession"], page))
-        db.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
-            (metadata["accession"], page, i, json.dumps(metadata), piece, json.dumps(vector), model, endpoint)
-            for i, (piece, vector) in enumerate(zip(pieces, vectors))
-        ])
+    write_chunks(db, metadata, page, pieces, [embed(piece, "passage") for piece in pieces])
+
+
+def page_text(page, tolerance=3):
+    """The PDF's own text for one page (the filed characters, free), one line per visual row.
+
+    Words whose tops are within `tolerance` points share a row and are read left to right, so a table
+    row like 'Net income  6,145,412  4,906,037' stays on one line.
+    """
+    rows, row, top = [], [], None
+    for word in sorted(page.get_text("words"), key=lambda w: (round(w[1]), w[0])):
+        if top is not None and abs(word[1] - top) > tolerance:
+            rows.append(row)
+            row = []
+        if not row:
+            top = word[1]
+        row.append(word)
+    if row:
+        rows.append(row)
+    return "\n".join(" ".join(w[4] for w in sorted(r, key=lambda w: w[0])) for r in rows)
+
+
+def filing_pdf(filing):
+    """The filing's PDF, downloaded (or rendered from the SEC HTML) once and cached."""
+    directory = DATA / filing["cik"] / filing["accession"]
+    directory.mkdir(parents=True, exist_ok=True)
+    pdf = directory / "filing.pdf"
+    if not pdf.exists():
+        response = sec_get(filing["url"])
+        if response.content.startswith(b"%PDF-"):
+            pdf.write_bytes(response.content)
+        else:
+            render_pdf(response.text, pdf)
+    return pdf
+
+
+def select_pages(spec, document, starts, accession):
+    """Pages for --pages: 'all', 'tables' (numeric table pages in Items 7, 7A and 8) or a list like 1,3-5."""
+    if spec == "all":
+        return list(range(1, document.page_count + 1))
+    if spec == "tables":
+        return [n for n in range(1, document.page_count + 1)
+                if page_facts.is_table_page(page_text(document[n - 1]), page_facts.item_for_page(starts, n))]
+    selected = parse_pages(spec)
+    invalid = [p for p in selected if p > document.page_count]
+    if invalid:
+        raise ValueError(f"{accession} has {document.page_count} rendered pages; invalid: {invalid}")
+    return selected
+
+
+def page_metadata(filing, starts, page, source=None):
+    """Filing metadata plus the page's Item (from the contents links) and where its text came from."""
+    metadata = dict(filing)
+    item = page_facts.item_for_page(starts, page)
+    if item:
+        metadata["item"] = item
+    if source:
+        metadata["source"] = source
+    return metadata
 
 
 def ingest(args):
+    """Nemotron Parse on the selected pages, several requests at once, each page checked against the PDF text."""
     import pymupdf
 
-    selected = parse_pages(args.pages)
+    if args.pages not in ("all", "tables"):
+        parse_pages(args.pages)
     found = filings(args.cik, args.form, args.limit)
     if not found:
         raise ValueError("No matching filings in the recent SEC submissions")
     with closing(connect()) as db:
         for filing in found:
             directory = DATA / filing["cik"] / filing["accession"]
-            directory.mkdir(parents=True, exist_ok=True)
-            pdf = directory / "filing.pdf"
-            if not pdf.exists():
-                response = sec_get(filing["url"])
-                if response.content.startswith(b"%PDF-"):
-                    pdf.write_bytes(response.content)
-                else:
-                    render_pdf(response.text, pdf)
-            with pymupdf.open(pdf) as document:
-                invalid = [p for p in selected if p > document.page_count]
-                if invalid:
-                    raise ValueError(f"{filing['accession']} has {document.page_count} rendered pages; invalid: {invalid}")
-                for number in selected:
+            with pymupdf.open(filing_pdf(filing)) as document:
+                starts = page_facts.section_starts(document)
+                selected = select_pages(args.pages, document, starts, filing["accession"])
+                for number in selected:  # render first: PyMuPDF is not thread-safe, the HTTP calls are
                     image = directory / f"page-{number}.png"
-                    parsed = directory / f"page-{number}.json"
-                    cached = parsed.exists()
-                    if cached:
-                        result = json.loads(parsed.read_text(encoding="utf-8"))
-                    else:
+                    if not (directory / f"page-{number}.json").exists() and not image.exists():
                         document[number - 1].get_pixmap(dpi=args.dpi, alpha=False).save(str(image))
-                        result = parse_image(image)
-                    # Validate before caching so a bad parse (e.g. truncated) is retried next run.
-                    problems = validate_page(filing, number, result)
-                    record_result(filing, number, problems, quarantine_dir=DATA / "quarantine")
-                    if problems:
-                        print(f"QUARANTINED {filing['accession']} rendered page {number}: {'; '.join(problems)}")
-                        continue
-                    if not cached:
-                        parsed.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-                    index_page(db, filing, number, result["content"])
-                    print(f"Indexed {filing['accession']} rendered page {number}")
+
+                def load(number):
+                    parsed = directory / f"page-{number}.json"
+                    if parsed.exists():
+                        return json.loads(parsed.read_text(encoding="utf-8")), True
+                    return parse_image(directory / f"page-{number}.png"), False
+
+                with ThreadPoolExecutor(max_workers=max(1, getattr(args, "workers", PARSE_WORKERS))) as pool:
+                    for number, (result, cached) in zip(selected, pool.map(load, selected)):
+                        parsed = directory / f"page-{number}.json"
+                        # Validate before caching so a bad parse (e.g. truncated) is retried next run.
+                        reference = page_text(document[number - 1])
+                        problems = validate_page(filing, number, result, reference_text=reference)
+                        record_result(filing, number, problems, quarantine_dir=DATA / "quarantine")
+                        if problems:
+                            print(f"QUARANTINED {filing['accession']} rendered page {number}: {'; '.join(problems)}")
+                            if only_number_problems(problems):
+                                # Parse changed or dropped digits; parsing again would cost the same and likely
+                                # misread again. Keep its output for review and index the filed text instead.
+                                if not cached:
+                                    parsed.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+                                index_page(db, page_metadata(filing, starts, number, "pdf text"), number, reference)
+                                print(f"Indexed {filing['accession']} rendered page {number} from the PDF's own text")
+                            continue
+                        if not cached:
+                            parsed.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+                        index_page(db, page_metadata(filing, starts, number), number, result["content"])
+                        print(f"Indexed {filing['accession']} rendered page {number}")
+
+
+def index_text(args):
+    """Index the PDF's own text for the selected pages (default: every page). Free text, batched embeddings.
+
+    Pages already in the index (e.g. validated Parse pages) are kept unless --force.
+    """
+    import pymupdf
+
+    if args.pages not in ("all", "tables"):
+        parse_pages(args.pages)
+    found = filings(args.cik, args.form, args.limit)
+    if not found:
+        raise ValueError("No matching filings in the recent SEC submissions")
+    with closing(connect()) as db:
+        for filing in found:
+            accession = filing["accession"]
+            indexed = {page for (page,) in db.execute("SELECT DISTINCT page FROM chunks WHERE accession = ?", (accession,))}
+            with pymupdf.open(filing_pdf(filing)) as document:
+                starts = page_facts.section_starts(document)
+                selected = select_pages(args.pages, document, starts, accession)
+                todo = [(n, chunks(page_text(document[n - 1]))) for n in selected if args.force or n not in indexed]
+            todo = [(n, pieces) for n, pieces in todo if pieces]
+            print(f"{accession}: {len(todo)} pages to index, {len(selected) - len(todo)} skipped (already indexed or blank)")
+            batch, written = [], 0
+            for position, (number, pieces) in enumerate(todo, 1):
+                batch.append((number, pieces))
+                if sum(len(p) for _, p in batch) >= EMBED_BATCH or position == len(todo):
+                    vectors = iter(embed_many([piece for _, p in batch for piece in p], "passage"))
+                    for page, page_pieces in batch:
+                        write_chunks(db, page_metadata(filing, starts, page, "pdf text"), page, page_pieces,
+                                     [next(vectors) for _ in page_pieces])
+                    written += len(batch)
+                    batch = []
+                    print(f"  {written}/{len(todo)} pages", flush=True)
+
+
+def keyword_query(question):
+    """An FTS5 query matching any meaningful word of the question, e.g. '"seagate" OR "revenue"'."""
+    words = [w for w in WORD_PATTERN.findall(question.lower()) if len(w) > 1 and w not in STOPWORDS]
+    return " OR ".join(f'"{word}"' for word in dict.fromkeys(words))
 
 
 def search(db, question, top_k):
-    """Embed the question and rank indexed chunks. Returns (question_vector, matches).
+    """Rank indexed chunks for a question. Returns (question_vector, matches).
 
-    question_vector is None when the index is empty (the question is not embedded then).
+    Two rankings are merged with Reciprocal Rank Fusion: meaning (embedding similarity) and exact words
+    (SQLite FTS5 keyword search). A chunk near the top of either list ends up near the top.
+    Each match keeps "score" = embedding similarity. question_vector is None when the index is empty.
     """
+    return search_many(db, [question], top_k)[0]
+
+
+_MATRIX_CACHE = {}
+
+
+def _vector_matrix(db, rows):
+    """All chunk vectors as one matrix (+ row norms). Parsing the stored JSON is the slow part of a search
+    (~1.6 s for 3,500 chunks), so for a database file it is done once and reused until the chunks change."""
+    import numpy as np
+
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    key = (path, len(rows), db.execute("SELECT MAX(rowid), SUM(length(vector)) FROM chunks").fetchone()) if path else None
+    if key is not None and key in _MATRIX_CACHE:
+        return _MATRIX_CACHE[key]
+    matrix = np.array([json.loads(row[5]) for row in rows], dtype=np.float64)
+    result = (matrix, np.linalg.norm(matrix, axis=1))
+    if key is not None:
+        _MATRIX_CACHE.clear()
+        _MATRIX_CACHE[key] = result
+    return result
+
+
+RANKER_FILE = "ranker.json"   # the learned re-ranker in DATA, written by src/review_loop.py when it beats plain search
+
+
+def load_ranker(ranker="auto"):
+    """ranker="auto": the model in DATA/ranker.json if there is one; None: plain hybrid search; a dict: that model."""
+    return ranker_model.load(DATA / RANKER_FILE) if ranker == "auto" else ranker
+
+
+def candidates_many(db, questions, vectors=None):
+    """Every search candidate for each question, before any re-ranking. One (question_vector, candidates) each.
+
+    Candidates are in fused (RRF) order; each has accession, page, part, score (embedding similarity), text,
+    metadata, fused, and vector_rank / keyword_rank where that search proposed it. Pass vectors to reuse
+    question embeddings (no embedding calls).
+    """
+    import numpy as np
+
     model, endpoint = required_env("EMBEDDING_MODEL"), required_env("MODEL_BASE_URL").rstrip("/")
     rows = db.execute("SELECT accession, page, part, metadata, text, vector, model, endpoint FROM chunks").fetchall()
     if not rows:
-        return None, []
+        return [(None, []) for _ in questions]
     if any(row[6:] != (model, endpoint) for row in rows):
         raise ValueError("Index uses a different embedding model or endpoint; remove data/index.sqlite3 and re-ingest")
-    query = embed(question, "query")
-    ranked = [{"accession": accession, "page": page, "part": part, "score": cosine(query, json.loads(vector)),
-               "text": text, "metadata": json.loads(metadata)}
-              for accession, page, part, metadata, text, vector, _, _ in rows]
-    return query, sorted((m for m in ranked if m["score"] > 0), key=lambda m: m["score"], reverse=True)[:top_k]
+    matrix, row_norms = _vector_matrix(db, rows)
+    position = {(row[0], row[1], row[2]): i for i, row in enumerate(rows)}
+    if vectors is not None:
+        queries = list(vectors)
+    else:
+        queries = [embed(questions[0], "query")] if len(questions) == 1 else embed_many(questions, "query")
+    results = []
+    for question, query in zip(questions, queries):
+        vector = np.asarray(query, dtype=np.float64)
+        if matrix.ndim != 2 or matrix.shape[1] != vector.shape[0]:
+            raise ValueError("Vector dimensions differ between the question and the index")
+        norms = row_norms * np.linalg.norm(vector)
+        scores = np.divide(matrix @ vector, norms, out=np.zeros(len(rows)), where=norms > 0)
+        vector_order = [int(i) for i in np.argsort(-scores, kind="stable")[:CANDIDATES] if scores[i] > 0]
+
+        keyword_order, terms = [], keyword_query(question)
+        if terms:
+            try:
+                hits = db.execute("SELECT accession, page, part FROM chunks_fts WHERE chunks_fts MATCH ? "
+                                  "ORDER BY bm25(chunks_fts) LIMIT ?", (terms, CANDIDATES)).fetchall()
+            except sqlite3.OperationalError:  # database without the keyword index
+                hits = []
+            keyword_order = [position[key] for key in ((a, int(p), int(n)) for a, p, n in hits) if key in position]
+
+        fused, ranks = {}, {}
+        for name, order in (("vector_rank", vector_order), ("keyword_rank", keyword_order)):
+            for rank, i in enumerate(order, 1):
+                fused[i] = fused.get(i, 0.0) + 1 / (RRF_K + rank)
+                ranks.setdefault(i, {})[name] = rank
+        ordered = sorted(fused, key=lambda i: (-fused[i], -scores[i]))
+        results.append((query, [{"accession": rows[i][0], "page": rows[i][1], "part": rows[i][2],
+                                 "score": float(scores[i]), "text": rows[i][4], "metadata": json.loads(rows[i][3]),
+                                 "fused": fused[i], **ranks[i]} for i in ordered]))
+    return results
+
+
+def search_many(db, questions, top_k, ranker="auto", vectors=None):
+    """search() for several phrasings at once, loading the index's vectors only once. One (vector, matches) each.
+
+    Hybrid search proposes candidates; the learned re-ranker (src/ranker.py), when there is one, re-orders the
+    best of them before the top_k are kept. ranker=None turns it off.
+    """
+    model = load_ranker(ranker)
+    results = []
+    for query, candidates in candidates_many(db, questions, vectors):
+        if model is not None and candidates:
+            question = questions[len(results)]
+            candidates = ranker_model.rerank(model, question, candidates)
+        results.append((query, candidates[:top_k]))
+    return results
+
+
+# Standard 10-K Items, so the search planner can point at the right part of the filing.
+ITEM_NAMES = {"1": "Business", "1A": "Risk Factors", "1B": "Unresolved Staff Comments", "1C": "Cybersecurity",
+              "2": "Properties", "3": "Legal Proceedings", "5": "Market for Common Equity, Dividends, Buybacks",
+              "7": "Management's Discussion and Analysis (results, segments, liquidity, non-GAAP metrics)",
+              "7A": "Market Risk", "8": "Financial Statements and Notes (balance sheet, income, cash flow, debt, "
+                                         "tax, segments, revenue by geography)",
+              "9A": "Controls and Procedures", "10": "Directors and Governance", "11": "Executive Compensation",
+              "15": "Exhibits"}
+PLAN_PROMPT = ("You plan searches over one SEC 10-K or 10-Q filing. Reply with a single JSON object and nothing else:\n"
+               '{"queries": ["<up to 3 short search phrases>"], "items": ["<1 or 2 Item numbers>"]}\n'
+               "Write the queries in the words the filing itself would use, not the question's words: for example "
+               "'goodwill impairment charge' for a question about writing down an acquisition, or "
+               "'operating lease liabilities' for a question about rent commitments. "
+               "Pick the Items most likely to hold the answer from this list:\n")
+PLANNED_QUERIES = 3
+ITEM_BONUS = 1 / (RRF_K + 5)   # a chunk in a planned Item gets about as much as a near-top rank in one more list
+
+
+def plan_search(question, model):
+    """Ask the chat model for filing-style search phrases and likely Items. Never raises: {} on any problem.
+
+    Thinking is switched off: a reasoning pass made this call ~13x slower (4 s vs 0.3 s) for a 3-line plan.
+    """
+    items = "\n".join(f"Item {number}: {name}" for number, name in ITEM_NAMES.items())
+    payload = {"model": model, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
+               "messages": [{"role": "system", "content": PLAN_PROMPT + items},
+                            {"role": "user", "content": f"Question: {question}"}]}
+    try:
+        try:
+            response = api_post("/chat/completions", payload)
+        except requests.HTTPError as exc:  # some models reject the thinking switch: ask again without it
+            if getattr(exc.response, "status_code", None) != 400:
+                raise
+            response = api_post("/chat/completions", {k: v for k, v in payload.items() if k != "chat_template_kwargs"})
+        plan = parse_json_object(response["choices"][0]["message"]["content"]) or {}
+    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
+        return {"error": str(exc)[:200]}
+    queries = [q.strip() for q in plan.get("queries", []) if isinstance(q, str) and q.strip()][:PLANNED_QUERIES]
+    planned_items = [str(i).upper().removeprefix("ITEM ").strip() for i in plan.get("items", []) if str(i).strip()]
+    plan = {"queries": queries, "items": [i for i in planned_items if i in ITEM_NAMES][:2]}
+    return plan if queries else {**plan, "error": "the model's reply had no usable search phrases"}
+
+
+FOCUS_SHARE = 0.6   # a filing holding this share of the question's top hits is "the" filing it is about
+
+
+def filing_focus(matches, top=10):
+    """The accession most of the question's top hits come from, if it clearly dominates; else None."""
+    accessions = [m["accession"] for m in matches[:top]]
+    if not accessions:
+        return None
+    best = max(set(accessions), key=accessions.count)
+    return best if accessions.count(best) >= FOCUS_SHARE * len(accessions) else None
+
+
+def agent_search(db, question, top_k, model, plan=None):
+    """Search like an analyst would: rephrase the question in the filing's own words, search every phrasing,
+    and prefer the Items where such an answer lives. Returns (question_vector, matches, plan).
+
+    The chat model only proposes search phrases and Items (one call); the searching and ranking stay in Python,
+    and the plan is returned so the UI and ledger can show exactly what was searched.
+    """
+    if plan is None:
+        plan = plan_search(question, model)
+    queries = list(dict.fromkeys([question] + plan.get("queries", [])))
+    results = search_many(db, queries, CANDIDATES)
+    question_vector = results[0][0]
+    # The rephrased searches drop the company's name ("operating cash flow"), so they match every company's
+    # statements. Keep them on the filing the original question points to: the one most of its top hits come from.
+    focus = filing_focus(results[0][1])
+    fused, best_match = {}, {}
+    for position, (_, matches) in enumerate(results):
+        if position and focus:
+            matches = [m for m in matches if m["accession"] == focus]
+        for rank, match in enumerate(matches, 1):
+            key = (match["accession"], match["page"], match["part"])
+            fused[key] = fused.get(key, 0.0) + 1 / (RRF_K + rank)
+            if key not in best_match or match["score"] > best_match[key]["score"]:
+                best_match[key] = match
+    for key, match in best_match.items():
+        if match["metadata"].get("item") in plan.get("items", []):
+            fused[key] += ITEM_BONUS
+    ranked = sorted(fused, key=lambda key: (-fused[key], -best_match[key]["score"]))[:top_k]
+    trace = {"queries": queries, "items": plan.get("items", [])}
+    if plan.get("error"):
+        trace["error"] = plan["error"]   # the planner failed: this was a plain search
+    return question_vector, [best_match[key] for key in ranked], trace
+
+
+def weak_match(matches):
+    """True when even the closest excerpt is a poor match: the answer is probably not in the index."""
+    return not matches or max(m["score"] for m in matches) < WEAK_MATCH
 
 
 def retrieve(db, question, top_k):
@@ -266,7 +601,7 @@ def _base_result(question, question_vector, matches):
     }
 
 
-def answer_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_EXAMPLES):
+def answer_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_EXAMPLES, agent=False):
     """Answer a question and return everything a UI or feedback ledger needs.
 
     If ledger_db is given, up to max_examples approved or corrected past answers to similar questions
@@ -278,8 +613,13 @@ def answer_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_
     metadata), examples (reviewed past answers used: interaction_id, question, score, verdict),
     model (chat model), embedding_model, embedding_endpoint, question_vector.
     """
-    question_vector, matches = search(db, question, top_k)
+    plan = None
+    if agent:
+        question_vector, matches, plan = agent_search(db, question, top_k, required_env("CHAT_MODEL"))
+    else:
+        question_vector, matches = search(db, question, top_k)
     result = _base_result(question, question_vector, matches)
+    result["search_plan"] = plan
     if not matches:
         return result
     result["model"] = required_env("CHAT_MODEL")
@@ -400,7 +740,7 @@ def calculation_receipt(question, matches, model, answer=None):
     return calc.check_against_answer(receipt, answer)
 
 
-def ask_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_EXAMPLES, calculate=None):
+def ask_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_EXAMPLES, calculate=None, agent=False):
     """One question, one flow: the cited written answer, plus a calculation receipt that validates it.
 
     Returns answer_structured()'s result. When the answer passed the citation check and the question looks
@@ -408,7 +748,7 @@ def ask_structured(db, question, top_k, ledger_db=None, max_examples=DEFAULT_EXA
     retrieved excerpts with the same [n] numbering. calculate=False skips the check. The answer's status is
     unchanged by the check: whether the arithmetic verified is receipt["verified"].
     """
-    result = answer_structured(db, question, top_k, ledger_db=ledger_db, max_examples=max_examples)
+    result = answer_structured(db, question, top_k, ledger_db=ledger_db, max_examples=max_examples, agent=agent)
     run = wants_calculation(question) if calculate is None else calculate
     if run and result["status"] == "answered":
         result["calculation"] = calculation_receipt(question, result["matches"], result["model"], result["answer"])
@@ -463,8 +803,14 @@ def ask(args):
     calculate = True if args.calculate else False if args.no_calculate else None
     with closing(connect()) as db, closing(connect_ledger()) as ledger_db:
         result = ask_structured(db, args.question, args.top_k, ledger_db=ledger_db, max_examples=args.examples,
-                                calculate=calculate)
+                                calculate=calculate, agent=args.agent)
         interaction_id = ledger.log_interaction(ledger_db, result)
+    if result.get("search_plan"):
+        plan = result["search_plan"]
+        items = f"  (Items {', '.join(plan['items'])})" if plan["items"] else ""
+        print(f"Searched: {' | '.join(plan['queries'])}{items}\n")
+    if weak_match(result["matches"]):
+        print("Warning: weak match. The closest excerpts are a poor fit, so the answer may not be indexed.\n")
     print(format_answer(result))
     if result["calculation"] is not None:
         print("\n" + format_calculation(result["calculation"]))
@@ -504,17 +850,27 @@ def non_negative_int(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    ingest_parser = commands.add_parser("ingest", help="Download and index selected rendered pages")
-    ingest_parser.add_argument("--cik", required=True, help="Numeric SEC company CIK")
-    ingest_parser.add_argument("--form", choices=("10-K", "10-Q"), default="10-K")
-    ingest_parser.add_argument("--limit", type=positive_int, choices=range(1, 6), default=1)
-    ingest_parser.add_argument("--pages", required=True, help="One-based rendered pages, e.g. 1,3-5")
+    ingest_parser = commands.add_parser("ingest", help="Nemotron Parse selected pages (paid), checked against the PDF text")
+    text_parser = commands.add_parser("index-text", help="Index the PDF's own text, every page by default (free text, "
+                                                         "batched embedding calls)")
+    for sub in (ingest_parser, text_parser):
+        sub.add_argument("--cik", required=True, help="Numeric SEC company CIK")
+        sub.add_argument("--form", choices=("10-K", "10-Q"), default="10-K")
+        sub.add_argument("--limit", type=positive_int, choices=range(1, 6), default=1)
+    ingest_parser.add_argument("--pages", required=True,
+                               help="One-based rendered pages, e.g. 1,3-5; 'tables' = table pages in Items 7, 7A, 8; 'all'")
     ingest_parser.add_argument("--dpi", type=positive_int, default=300)
+    ingest_parser.add_argument("--workers", type=positive_int, default=PARSE_WORKERS,
+                               help="Parse requests in flight at once")
+    text_parser.add_argument("--pages", default="all", help="'all' (default), 'tables' or e.g. 1,3-5")
+    text_parser.add_argument("--force", action="store_true", help="Re-index pages that are already indexed")
     ask_parser = commands.add_parser("ask", help="Ask a question of the local index")
     ask_parser.add_argument("question")
     ask_parser.add_argument("--top-k", type=positive_int, default=5)
     ask_parser.add_argument("--examples", type=non_negative_int, default=DEFAULT_EXAMPLES,
                             help="Max reviewed past answers to include as examples (0 disables)")
+    ask_parser.add_argument("--agent", action="store_true",
+                            help="Let the chat model rephrase the search in the filing's words and pick Items (+1 chat call)")
     check = ask_parser.add_mutually_exclusive_group()
     check.add_argument("--calculate", action="store_true",
                        help="Always run the calculation check, even if the question does not look numeric")
@@ -531,6 +887,8 @@ def main(argv=None):
     try:
         if args.command == "ingest":
             ingest(args)
+        elif args.command == "index-text":
+            index_text(args)
         elif args.command == "ask":
             ask(args)
         else:

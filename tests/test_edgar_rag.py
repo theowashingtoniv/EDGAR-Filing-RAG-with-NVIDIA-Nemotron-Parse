@@ -270,6 +270,31 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM chunks WHERE accession = ?",
                                          (truncated["accession"],)).fetchone()[0], 0)
 
+    def test_ingest_indexes_pdf_text_when_parse_changes_numbers(self):
+        import pymupdf
+
+        document = pymupdf.open()
+        page = document.new_page()
+        page.insert_text((72, 72), "Net income")
+        page.insert_text((300, 72), "6,145,412")
+        page.insert_text((72, 90), "Realized gains (246,832)")
+        pdf = document.tobytes()
+        document.close()
+        args = SimpleNamespace(cik="320193", form="10-K", limit=1, pages="1", dpi=72)
+        misread = {"content": "Net income 6,145,412 Realized gains (246,632)", "finish_reason": "stop"}
+        with patch.object(rag, "filings", return_value=[self.metadata]), \
+             patch.object(rag, "sec_get", return_value=SimpleNamespace(content=pdf)), \
+             patch.object(rag, "parse_image", return_value=misread) as parse, \
+             patch.object(rag, "embed", return_value=[1.0, 0.0]):
+            rag.ingest(args)
+            rag.ingest(args)
+        self.assertEqual(parse.call_count, 1)  # the misread parse is kept, not paid for twice
+        text, metadata = self.db.execute("SELECT text, metadata FROM chunks").fetchone()
+        self.assertEqual(text, "Net income 6,145,412\nRealized gains (246,832)")
+        self.assertEqual(json.loads(metadata)["source"], "pdf text")
+        exceptions = (Path(self.tmp.name) / "quarantine" / "exceptions.jsonl").read_text(encoding="utf-8")
+        self.assertIn("numbers not in the filing's text: 246632", exceptions)
+
 
 if __name__ == "__main__":
     unittest.main()

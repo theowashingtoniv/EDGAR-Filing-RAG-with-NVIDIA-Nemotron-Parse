@@ -1,0 +1,14 @@
+# Secrets: passed at run time through env_file, never baked into the image.
+.env
+.env.*
+
+# Filings, index, logs and ledger: mounted as a volume, not copied in.
+data/
+
+# Local tooling and caches.
+.git/
+.venv/
+venv/
+.claude/
+__pycache__/
+*.py[cod]

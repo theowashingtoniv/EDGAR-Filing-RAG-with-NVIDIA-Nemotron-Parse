@@ -1,0 +1,22 @@
+services:
+  app:
+    build: .
+    image: edgar-filing-rag:latest
+    # Your .env (copy .env.example). Values are passed in at run time, not stored in the image.
+    env_file: .env
+    environment:
+      EDGAR_DATA_DIR: /app/data
+    # Run as your host user so files written to ./data stay owned by you, not root.
+    # Defaults to 1000:1000; override with e.g. `APP_UID=$(id -u) APP_GID=$(id -g) docker compose up`.
+    # (Not UID/GID: bash makes UID read-only.)
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    volumes:
+      # Filings, page images, parse cache, index, quarantine logs and feedback ledger persist here.
+      - ./data:/app/data
+    ports:
+      # The UI has no login, so it is only reachable from this machine.
+      - "127.0.0.1:8501:8501"
+    # Chromium (used to print HTML filings to PDF during ingest) needs more shared memory than Docker's 64 MB default.
+    shm_size: "1gb"
+    init: true
+    restart: unless-stopped
